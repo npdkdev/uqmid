@@ -10,3 +10,7 @@ Files added in this fork (one line each: file, source, libqmi commit or
 qmi-service-tmd.json: written by hand (libqmi has no TMD data file), from
   the ids in docs/plan.md section 5; only "get mitigation device list"
   (0x0020) and "get mitigation level" (0x0022).
+qmi-service-loc.json: libqmi data/qmi-service-loc.json at commit
+  1cad48593c8335b9b18992f97bf5320b110a112a; only the service, client and id
+  enum entries, the Fix Recurrence Type TLV, Register Events (0x0021),
+  Start (0x0022), Stop (0x0023) and the NMEA indication (0x0026).
