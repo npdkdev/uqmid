@@ -225,3 +225,26 @@ any field that prints `unknown`.
 7. **Scan**: `ubus -t 60 call uqmid.modem.<name> nas_network_scan`. Note how
    long it takes; it must finish under 30 seconds or answer
    `Request timed out`. `nas_get_signal_info` answers right after it.
+
+## Phase 4: `phase4-request`
+
+Run each with the modem added and the SIM registered (tested so far only
+against the fake device). Note any reply that differs from what is written
+here.
+
+1. **DMS**: `ubus call uqmid.modem.<name> request '{"service": 2,
+   "message": 37}'` (get IDs). `result` is 0 and the TLVs hold the IMEI as
+   ASCII hex; compare with `uqmi -d /dev/cdc-wdm0 --get-imei` (stop uqmid
+   first, or use another router with the same modem).
+2. **NAS**: `request '{"service": 3, "message": 36}'` (get serving system);
+   `result` 0, and TLV 1 starts with `01` when registered.
+3. **QMI error**: `request '{"service": 2, "message": 32766}'` answers with
+   `result` 1 and an `error` (usually 71 or 94), not a ubus error.
+4. **CTL**: `request '{"service": 0, "message": 33}'` lists the services;
+   `request '{"service": 0, "message": 34}'` is refused.
+5. **During a run**: start `ubus -t 60 call uqmid.modem.<name>
+   nas_network_scan` and, while it runs, the DMS request of step 1 from a
+   second shell; the request answers only after the scan.
+6. **Timeout**: `request '{"service": 3, "message": 76, "timeout_ms": 1}'`
+   (network scan) answers `Request timed out`, and uqmid keeps answering
+   step 1 afterwards.
