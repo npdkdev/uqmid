@@ -210,6 +210,24 @@ int tx_wds_stop_network(struct modem *modem, struct qmi_service *wds, request_cb
 	return uqmi_service_send_msg(wds, req);
 }
 
+int tx_wds_set_ip_family(struct modem *modem, struct qmi_service *wds, struct qmi_wds_set_ip_family_request *family_req,
+			 request_cb cb)
+{
+	struct qmi_request *req = talloc_zero(wds, struct qmi_request);
+	struct qmi_msg *msg = talloc_zero_size(req, 1024);
+
+	if (qmi_set_wds_set_ip_family_request(msg, family_req)) {
+		LOG_ERROR("Failed to encode set ip family request");
+		talloc_free(req);
+		return 1;
+	}
+
+	req->msg = msg;
+	req->cb = cb;
+	req->cb_data = modem;
+	return uqmi_service_send_msg(wds, req);
+}
+
 int tx_wds_get_current_settings(struct modem *modem, struct qmi_service *wds, request_cb cb)
 {
 	struct qmi_request *req = talloc_zero(wds, struct qmi_request);

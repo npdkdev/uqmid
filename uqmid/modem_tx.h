@@ -29,5 +29,8 @@ int tx_wds_start_network(struct modem *modem, struct qmi_service *wds, request_c
 int tx_wds_stop_network(struct modem *modem, struct qmi_service *wds, request_cb cb, uint32_t packet_data_handle,
 			bool *disable_autoconnect);
 int tx_wds_get_current_settings(struct modem *modem, struct qmi_service *wds, request_cb cb);
+struct qmi_wds_set_ip_family_request;
+int tx_wds_set_ip_family(struct modem *modem, struct qmi_service *wds, struct qmi_wds_set_ip_family_request *family_req,
+			 request_cb cb);
 
 #endif /* __UQMID_MODEM_TX_H */

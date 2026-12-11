@@ -109,6 +109,22 @@ uqmi_service_create_extra(struct qmi_dev *qmi, int service_id)
 	return service;
 }
 
+/* find the second client of a service */
+struct qmi_service *
+uqmi_service_find_extra(struct qmi_dev *qmi, int service_id)
+{
+	struct qmi_service *service;
+
+	if (!qmi)
+		return NULL;
+	list_for_each_entry(service, &qmi->services, list) {
+		if (service->service == service_id && service->extra)
+			return service;
+	}
+
+	return NULL;
+}
+
 struct qmi_service *
 uqmi_service_find_or_init(struct qmi_dev *qmi, int service_id)
 {

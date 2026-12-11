@@ -88,6 +88,7 @@ int uqmi_service_send_simple(struct qmi_service *service,
 int uqmi_service_get_next_tid(struct qmi_service *service);
 struct qmi_service *uqmi_service_create(struct qmi_dev *qmi, int service_id);
 struct qmi_service *uqmi_service_create_extra(struct qmi_dev *qmi, int service_id);
+struct qmi_service *uqmi_service_find_extra(struct qmi_dev *qmi, int service_id);
 void uqmi_service_got_answer(struct qmi_service *service);
 void uqmi_service_get_client_id_failed(struct qmi_service *service, int ret);
 void uqmi_service_fail_requests(struct qmi_service *service, int ret);
