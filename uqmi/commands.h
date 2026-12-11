@@ -32,6 +32,7 @@
 #include "commands-wda.h"
 #include "commands-uim.h"
 #include "commands-tmd.h"
+#include "commands-loc.h"
 
 enum qmi_cmd_result {
 	QMI_CMD_DONE,
@@ -76,6 +77,7 @@ struct uqmi_cmd {
 	__uqmi_wms_commands, \
 	__uqmi_wda_commands, \
 	__uqmi_uim_commands, \
+	__uqmi_loc_commands \
 	__uqmi_tmd_commands
 
 #define __uqmi_command(_name, _optname, _arg, _option) __UQMI_COMMAND_##_name

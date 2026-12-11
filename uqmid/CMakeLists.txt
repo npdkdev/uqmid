@@ -2,7 +2,7 @@
 SET(UQMID_LIBS ${talloc_library} ${ubus_library})
 
 SET(UQMID uqmid.c ddev.c ubus.c modem.c modem_fsm.c modem_tx.c services.c sim.c sim_fsm.c ctrl.c wwan.c gsmtap_util.c
-	cmd.c cmd_table.c ${CMAKE_SOURCE_DIR}/uqmi/commands.c)
+	cmd.c cmd_table.c loc.c ${CMAKE_SOURCE_DIR}/uqmi/commands.c)
 
 # uqmi's command handlers, built into uqmid; their stderr output goes to the
 # caller (cmd_compat.h)
