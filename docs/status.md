@@ -72,7 +72,7 @@ Lifecycle hardening from section 6 of the plan, with tests in
 | 5 dual stack | one WDS client per family, IP family set before start network |
 | 6 data format | raw-ip only (see decisions) |
 | 7 reconnect | backoff 1, 2, 4 … 64 s while `autoconnect` is on |
-| 8 TODO/FIXME | all in `uqmid/*.c` and `*.h` closed (list below); `uqmid.proto.sh` ones go with phase 3 |
+| 8 TODO/FIXME | all in `uqmid/*.c` and `*.h` closed (list below); the `uqmid.proto.sh` ones closed by `phase3-proto` |
 
 ### Decisions
 
@@ -142,7 +142,7 @@ Lifecycle hardening from section 6 of the plan, with tests in
 | modem.c: closing callback | kept where it is, comment says why |
 | ubus.c: restart, opmode string, sim enums, object names | closed with comments; strings come with the parity methods |
 | logging.h | stderr, passed to syslog by procd |
-| uqmid.proto.sh (4 TODOs) | phase 3, when the protocol handler is rewritten |
+| uqmid.proto.sh (4 TODOs) | closed: the handler was rewritten in `phase3-proto`; no TODO left in either proto script |
 
 ## Phase 2: done (merged on 2026-12-11), split for parallel work
 
@@ -274,7 +274,7 @@ Follow-ups: the WDS APN, username and password have one-byte lengths in
 some messages; strings over 255 bytes there are not checked yet (to do
 with `phase3-configure`).
 
-## Phases 3 to 6: in progress, in parallel
+## Phases 3 to 6: done (merged on 2026-12-11), in parallel
 
 The owner asked on 2026-12-11 to run phases 3 to 6 at the same time with
 as many workers as there are parts. `phase3-base` (from `phase2-base`)
@@ -319,12 +319,12 @@ Merged part branches:
 | `phase3-configure` | every `proto qmi` option in `configure`, used at up; first 3GPP profile (was the last) | merged with events and dms | see below |
 | `phase5-events` | `serving_system`, `signal`, `sms_new` events, `subscribe_indications` | merged with dms | see below |
 | `phase4-dms` | `dms_get_ids`, `dms_get_model`, `dms_get_revision`, `dms_get_manufacturer` | 405 OK | 266709 (201677 loaded) / 200280 (153116 loaded) |
-
 | `phase3-proto` | `proto uqmid` on the ubus API, `qmi.sh` hand-over, hotplug, init before netifd | 444 OK | unchanged |
 | `phase6-pkg` | `uqmid` and `uqmi` packages replacing upstream uqmi, `scripts/check-install.sh`, `docs/migration.md` | static install check: 0 failed, client missing | uqmi ipk 47680 (aarch64) |
 | `phase4-loc` | LOC from libqmi 1cad4859 (part): `loc_start`, `loc_stop`, `nmea` event | merged with sar | see below |
 | `phase4-sar` | SAR from libqmi 1cad4859: `sar_get_state`, `sar_set_state` | 470 OK | 266717 (205069 loaded) / 200280 (155740 loaded) |
-| `phase4-nas` | home network, operator name, RF band info, system selection; size kept by the owner | 470 + nas | see below |
+| `phase4-nas` | home network, operator name, RF band info, system selection; size kept by the owner | 503 OK with the nmea glue | 266717 (211973 loaded) / 200280 (161144 loaded) |
+| `phase3-client` | `uqmi` as a ubus client of uqmid; data-session commands refused with the documented error; fails without uqmid and never opens the device | 765 OK (after the fixes below) | uqmi client 35024 bytes native (budget 40960); uqmi ipk 9547 (aarch64) |
 
 The `nmea` glue (main thread, after loc and events): `subscribe_indications`
 takes `nmea` like the always-sent events and changes nothing; the events
@@ -336,7 +336,41 @@ After the configure, events and dms merges the aarch64 code crossed a
 64 KB page, so the file is back at 266709 bytes (see the 11da6af note);
 the loaded size grew by about 0.6 KB.
 
-## What phases 3 to 6 need
+Fixes on `phase3-base` after the last merges:
+
+- **add_modem crashed on a name with "/"** (found by the client worker).
+  The name became part of an osmocom FSM instance id, which refuses
+  `/`, `.`, spaces and other characters; the FSM allocation returned
+  NULL and uqmid used it. `add_modem` now refuses a name that is empty,
+  longer than 64 characters or not a valid osmocom identifier with
+  `INVALID_ARGUMENT` (and a duplicate name with `INVALID_ARGUMENT`, which
+  was `UNKNOWN_ERROR`), and frees what it allocated when an FSM can't be
+  made. `tests/test_lifecycle.py` `test_bad_names`; without the fix it
+  fails 7 times.
+- **`uqmi/dev.c` and `uqmi/run.c` removed.** Nothing builds them since the
+  client: uqmi talks only to ubus, and uqmid has its own runner.
+
+### Final results of phases 3 to 6 (2026-12-11)
+
+| check | result |
+|---|---|
+| whole suite, `UQMID_REQUIRE_ALL=1` | 765 tests OK (726 s) |
+| stripped uqmid, native | 261384 bytes (budget 307200) |
+| stripped uqmi client, native | 35024 bytes (budget 40960) |
+| anon memory, idle | 256 KB without libc (296 KB total), budget 300 KB |
+| anon memory, live, default events | 260 KB without libc |
+| anon memory, live, signal and sms_new subscribed | 260 KB without libc |
+| SDK aarch64_generic | rc 0; /usr/sbin/uqmid 266717 bytes, 212069 loaded; uqmid ipk 94920, uqmi ipk 9547 |
+| SDK mipsel_24kc | rc 0; /usr/sbin/uqmid 200280 bytes, 161208 loaded; uqmid ipk 80298, uqmi ipk 9137 |
+| static install check, both SDKs | 0 failed, 0 missing |
+
+All of this is tested against the fake device only. The cases for a real
+modem are in `docs/hardware-test.md`.
+
+Still open: 5G NR band preference in `nas` system selection (left out by
+the nas worker; the 4G and 3G bands are there).
+
+## What phases 3 to 6 needed
 
 - Phase 3: `uqmi` built as a ubus client of uqmid (no `uqmi/dev.c`), the
   data-session commands refused with the documented error; `proto uqmid`
