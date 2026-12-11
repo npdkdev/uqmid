@@ -362,3 +362,49 @@ field that is missing or differs from what `qmicli -d <dev> --device-open-proxy
 3. **Through uqmi**: `uqmi -s -d /dev/cdc-wdm0 --get-ids --get-model
    --get-revision --get-manufacturer` prints the same four answers, one per
    line.
+
+## Phase 3: `phase3-proto`
+
+Install the build with `/lib/netifd/proto/uqmid.sh`, `/lib/netifd/proto/qmi.sh`
+from uqmid (not uqmi's), `/etc/hotplug.d/usbmisc/01-uqmid` and
+`/etc/init.d/uqmid`. Keep a copy of `/etc/config/network`. Run
+`logread -f` in a second shell for every step, and note any line from
+`netifd` or `uqmid` that looks wrong. During all of these steps `pgrep uqmi`
+must show nothing (`uqmid` only).
+
+1. **Old config**: an interface with `option proto 'qmi'`, `device`,
+   `apn` and `pincode` as the router had it with uqmi. `ifup wwan`; it comes
+   up, `ifstatus wwan` shows `"up": true`, `wwan_4` gets an address by DHCP,
+   and `ubus call uqmid list` shows the modem named `wwan`. Ping out.
+2. **LuCI**: open the interface on LuCI's QMI page, change the APN, save and
+   apply. The interface comes up with the new APN (`ubus call
+   uqmid.modem.wwan status`).
+3. **proto uqmid**: change the proto to `uqmid` and add `option roaming
+   '0'`. `ifup wwan` brings it up the same way.
+4. **IPv6**: `option pdptype 'ipv4v6'` and an APN with IPv6. `ifstatus
+   wwan` shows the IPv6 address, and `ping -6` works. Then `option dhcpv6
+   '1'`: `wwan_6` comes up. Note what the operator gives.
+5. **Static IPv4**: `option dhcp '0'`. `ifstatus wwan` shows uqmid's
+   address and the default route. Ping out.
+6. **Teardown**: `ifdown wwan`. The modem stays in `ubus call uqmid list`,
+   its `status` shows no session, and `ifup wwan` brings it up again.
+7. **Wrong PIN**: only on a SIM with 3 PIN tries left. Set a wrong
+   `pincode`, `ifup wwan`: `ifstatus wwan` shows `PIN_FAILED` within a
+   minute and the interface does not retry. `uqmid.modem.wwan dump` shows 2
+   tries. Put the right PIN back and `ifup wwan`; it comes up and the tries
+   go back to 3.
+8. **No SIM**: take the SIM out, `ifup wwan`: `SIM_ILLEGAL_STATE` after
+   about 40 seconds (default `timeout` 10).
+9. **Unplug and replug** (USB modems): unplug; the interface goes down and
+   `ifstatus wwan` shows it unavailable. Plug in again; it comes up by
+   itself. Do it with a `device` under `/dev/serial/by-id/` or a
+   `/dev/cdc-wdm*` link too.
+10. **Boot**: `reboot`. uqmid starts before netifd (`logread | grep -e uqmid
+    -e netifd` order) and the interface comes up without an `ifup`.
+11. **uqmid restart**: `kill $(pidof uqmid)`. procd starts uqmid again;
+    `ifup wwan` brings the interface back. Note whether netifd brought it
+    back by itself.
+12. **wwan.sh**: a config with `option proto 'wwan'` on a QMI modem comes up
+    through uqmid.
+13. **delay**: `option delay '10'`: the interface comes up about 10 seconds
+    later than without it.

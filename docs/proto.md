@@ -1,0 +1,132 @@
+# netifd protocol handlers: `proto uqmid` and the `qmi.sh` hand-over
+
+uqmid runs the modem's data session; netifd only asks for it. Two protocol
+handlers do that, with the same code:
+
+| file in the source | installed as | package | protocol |
+|---|---|---|---|
+| `uqmid/uqmid.proto.sh` | `/lib/netifd/proto/uqmid.sh` | `uqmid` | `uqmid` |
+| `uqmid/qmi.proto.sh` | `/lib/netifd/proto/qmi.sh` | `uqmi` (replaces upstream's) | `qmi` |
+| `uqmid/uqmid.hotplug.sh` | `/etc/hotplug.d/usbmisc/01-uqmid` | `uqmid` | both |
+| `uqmid/uqmid.init.sh` | `/etc/init.d/uqmid` | `uqmid` | - |
+
+`qmi.sh` sources `uqmid.sh` from the same directory (with `INCLUDE_ONLY`,
+so `uqmid.sh` does not register its own protocol) and registers `qmi` with
+the same functions. Old configs with `option proto 'qmi'`, LuCI's QMI page
+and `wwan.sh` (which sources `qmi.sh` and calls `proto_qmi_setup` with
+`ctl_device` set) keep working. Neither handler ever runs `uqmi`: uqmid is
+the only program that opens the device.
+
+The hotplug script is for usbmisc events (`cdc-wdm*` nodes). The plan's
+package table says `/etc/hotplug.d/usb/`; the `usb` events carry no
+`cdc-wdm` name, so the package installs it under `usbmisc`.
+
+## Options
+
+Both protocols take every option of OpenWrt 24.10's `qmi.sh`, with the same
+names and types; `uqmid` adds two.
+
+| option | default | goes to uqmid as | notes |
+|---|---|---|---|
+| `device` | - | `add_modem` `device` | a link (`/dev/serial/by-id/...`) is fine; `ctl_device` (set by `wwan.sh`) wins |
+| `apn`, `v6apn` | `""` | `configure` `apn`, `v6apn` | |
+| `auth` | `""` | `auth` | `none`, `pap`, `chap`, `both` |
+| `username`, `password` | `""` | `username`, `password` | |
+| `pincode` | `""` | `pin` | |
+| `puk` (uqmid only) | `""` | `puk` | |
+| `pdptype` | `ip` | `pdptype` | `ip` (sent as `ipv4`), `ipv6`, `ipv4v6`; any case |
+| `profile`, `v6profile` | `""` | `profile`, `v6profile` | sent as strings |
+| `modes` | `""` | `modes` | |
+| `plmn` | - | `plmn` | `0` is automatic; sent only when set, so without it the selection stays, as `qmi.sh` |
+| `timeout` | `10` | `timeout` (int) | also sets how long setup waits, below |
+| `autoconnect` | `1` | `autoconnect` (bool) | |
+| `roaming` (uqmid only) | `1` | `roaming` (bool) | |
+| `mtu` | - | `mtu` (int) | sent only when set; uqmid sets it on the interface |
+| `delay` | - | - | seconds to sleep before anything else |
+| `dhcp` | `1` | - | IPv4: `0` puts uqmid's addresses on the interface, else a `<interface>_4` DHCP interface is added |
+| `dhcpv6` | `0` | - | IPv6: `1` adds a `<interface>_6` DHCPv6 interface, else uqmid's addresses |
+| `sourcefilter`, `delegate`, `ip4table`, `ip6table`, `defaultroute`, `peerdns`, `metric` | as `qmi.sh` | - | on the dynamic interfaces and routes, as `qmi.sh` |
+
+Every string option but `plmn` is sent on every setup, an unset one as
+`""`, so an option removed from the config is cleared in uqmid (`configure`
+keeps a missing argument). uqmid refuses a value of the wrong form (an APN
+over 100 bytes, a username or password over 255 bytes, an unknown `auth` or
+`modes` word, a profile outside 1 to 255, a `plmn` that is not 0 or 5 or 6
+digits); setup then fails with `CONFIGURE_FAILED`. The values go through jshn, so quotes and backslashes
+in an APN or password reach uqmid as they are.
+
+## Setup
+
+1. Check `device` (`NO_DEVICE`), sleep `delay`, check that the node is a
+   character device (`NO_DEVICE`) and has a network interface in
+   `/sys/class/usbmisc/<node>/device/net` (`NO_IFACE`), as `qmi.sh`.
+2. Wait up to 10 s for uqmid on ubus (`UQMID_NOT_RUNNING`).
+3. Use the uqmid modem whose device is this one (by path or through links).
+   If there is none, add one named after the interface; a modem of that
+   name on another device is removed first.
+4. `configure` with every option, then `up`.
+5. Read `status` every second until the modem is `live`. Gives up at once
+   when the modem is `failed` or `gone` or the SIM needs a PIN or PUK it
+   cannot get (below), else after `2 * timeout + 20` seconds (no limit with
+   `timeout` 0). On giving up it calls `down`, so uqmid stops trying, and
+   reports the error to netifd.
+6. Hand the interface to netifd: the interface name from `status` (from
+   sysfs in the tests), `data` `{"modem": "<uqmid name>"}`, then IPv6 and
+   IPv4 as `qmi.sh` does, from `status` instead of `--get-current-settings`.
+
+Teardown calls `down` on the modem and leaves it in uqmid, so other users
+(OneManager, `uqmi`) keep it.
+
+## Errors
+
+| error | when | restart blocked |
+|---|---|---|
+| `NO_DEVICE` | no `device`, the node is missing, uqmid cannot add it, `up` refused, the modem `gone` | no |
+| `NO_IFACE` | no network interface for the node; the modem `failed` setting up the interface or data format | no |
+| `UQMID_NOT_RUNNING` | uqmid not on ubus after 10 s (new) | no |
+| `CONFIGURE_FAILED` | uqmid refused `configure` (new) | yes |
+| `PIN_NOT_SPECIFIED` | the SIM wants a PIN and `pincode` is not set | yes |
+| `PIN_TRIES_BELOW_LIMIT` | the SIM wants a PIN and has fewer than 2 tries left | yes |
+| `PIN_FAILED` | the PIN tries went down during setup (wrong PIN), or the SIM still wants the PIN at the end | yes |
+| `PUK_NEEDED` | the SIM wants the PUK and `puk` is not set (or still wants it at the end) | yes |
+| `SIM_ILLEGAL_STATE` | the SIM is absent or in error at the end | yes |
+| `SIM_NOT_INITIALIZED` | still waiting for the SIM at the end, for no known reason | yes |
+| `NETWORK_REGISTRATION_FAILED` | not registered at the end, or the modem `failed` on registration (uqmid's `timeout`, counted from `up`) | no |
+| `PLMN_FAILED` | the modem `failed` setting the PLMN | no |
+| `MODEM_UNRESPONSIVE` | the modem was still in `resync`, `unresponsive` or reading its information at the end (new) | no |
+| `CALL_FAILED` | registered but no session at the end, or the modem `failed` for another reason | no |
+
+"At the end" means when the time in step 5 runs out. uqmid itself gives up
+on registration after `timeout` seconds from `up` and goes `failed`, so the
+handler's own limit only catches a modem stuck elsewhere. An `ifup` after a
+failure calls `up` again, which starts the modem over.
+
+## Differences to `qmi.sh`
+
+- The PIN: uqmid enters it once, and only with 2 or more tries left
+  (`qmi.sh` stopped below 3). A wrong PIN is not entered again in that
+  setup; the next `ifup` enters it once more if 2 tries are left.
+- `autoconnect` defaults to on for every `pdptype` (`qmi.sh`: only for
+  `ip`). It is uqmid's reconnect with backoff, not the modem's autoconnect
+  flag, which some firmware mishandled for IPv6.
+- `ipv4v6`: the interface comes up when one family is up (uqmid goes
+  `live`); `last_error` in `status` names the family that did not start.
+  `qmi.sh` failed the whole setup.
+- `mtu` is set by uqmid, not with `ip link`.
+- No `cid_4`, `pdh_4`, `cid_6`, `pdh_6` in the interface data: the session
+  belongs to uqmid.
+- After a reconnect with new addresses (uqmid's autoconnect), static
+  addresses on the netifd interface are not updated, as with `qmi.sh` and
+  the modem's autoconnect. With the default `dhcp`, IPv4 follows by DHCP.
+  `ifup` takes the new ones.
+- When uqmid restarts (procd respawns it), its modems are gone and the
+  interfaces have to be brought up again (`ifup`).
+
+## Tests
+
+`tests/test_proto.py` runs both handlers under busybox `sh` against uqmid
+and the fake device, with `tests/netifd/` in place of netifd:
+`netifd-proto.sh` records what the handler hands to netifd, `ubus` records
+every call and passes the uqmid ones to the test's ubusd, and `uqmi` fails
+the test if it is ever run. `UQMID_SYSFS` points the interface lookup at a
+directory of the test; nothing else sets it.
