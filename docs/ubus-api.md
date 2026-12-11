@@ -577,10 +577,25 @@ ends; the client writes it to stderr. The field is left out when empty.
 
 ### `request`
 
-Sends one raw QMI message on uqmid's client for that service.
+Sends one raw QMI message and returns the answer as it came. Meant for
+messages no other method covers; the modem's state is the caller's
+responsibility.
 
-Arguments: `service` (int), `message` (int), `tlvs` (array of
-`{"type": int, "value": "<hex>"}`), `timeout_ms`.
+Arguments:
+
+| argument | type | meaning |
+|---|---|---|
+| `service` | int, 0 to 255 | QMI service number (0 is CTL) |
+| `message` | int, 0 to 65535 | message id |
+| `tlvs` | array of `{"type": int 0 to 255, "value": "<hex>"}`, optional | the request TLVs, sent in this order; `value` is an even number of hex digits (upper or lower case), `""` for an empty TLV |
+| `timeout_ms` | int, optional | as in "Conventions": default 5000, at most 120000 |
+
+Integers are 32 bit (a JSON number that needs more is refused). Any other argument, a value of the
+wrong type or out of range, a TLV without `type` or `value`, or a TLV
+table with other members is refused with `INVALID_ARGUMENT` and
+`"Invalid argument"`, and nothing is sent. The whole message (marker,
+QMUX and QMI headers and the TLVs) must fit in 4096 bytes, as a
+per-command method's request does; a larger one is refused the same way.
 
 ```
 ubus call uqmid.modem.wwan request '{"service": 2, "message": 37, "tlvs": []}'
@@ -594,11 +609,49 @@ ubus call uqmid.modem.wwan request '{"service": 2, "message": 37, "tlvs": []}'
 }
 ```
 
-A QMI error in the result TLV is not a ubus error: the reply has the
-`result` and `error` numbers. ubus errors are used for timeouts and bad
-arguments only. Refused with `NOT_SUPPORTED`: every CTL message except "get
-version info" (0x0021), and WDS "start network" (0x0020), "stop network"
-(0x0021) and "set autoconnect settings" (0x0051).
+The reply has every TLV of the answer, the result TLV (type 2) included,
+in the order the modem sent them, values in lower case hex. `result` and
+`error` are the two numbers of the result TLV; they are left out when the
+answer has no well-formed result TLV. A QMI error in the result TLV is not
+a ubus error: the call succeeds and the reply has the numbers, e.g.
+`"result": 1, "error": 94` for "Not supported".
+
+The message goes out on uqmid's own client of the service (the one the
+per-command methods use; CTL has no clients), never on the WDS clients of
+the data session. Like a per-command method it is one run (see "Runs"):
+it waits in the same queue, so it never goes out in the middle of a uqmi
+run, it counts towards the 32 waiting runs, and `timeout_ms` counts from
+the start of the run.
+
+ubus errors are used when no answer can be given:
+
+| ubus status | `error` | when |
+|---|---|---|
+| `INVALID_ARGUMENT` (2) | `"Invalid argument"` | see above |
+| `NOT_SUPPORTED` (8) | `"Refused by uqmid: ..."` | a refused message (below) |
+| `NOT_SUPPORTED` (8) | `"Service not supported by the modem"` | the modem did not list the service in its version info |
+| `UNKNOWN_ERROR` (9) | `"Failed to connect to service"` | no client id for the service |
+| `UNKNOWN_ERROR` (9) | `"Too many requests"` | 32 runs already wait |
+| `TIMEOUT` (7) | `"Request timed out"` | no answer within `timeout_ms`, or the modem does not answer (resync, unresponsive) |
+| `CONNECTION_FAILED` (10) | `"Modem not available"` | the modem is `gone`, or went away during the call |
+
+Refused with `NOT_SUPPORTED`, before anything is sent:
+
+| service | messages | error text |
+|---|---|---|
+| CTL (0) | every message except "get version info" (0x0021) | `Refused by uqmid: client ids are managed by uqmid` |
+| WDS (1) | "start network" (0x0020), "stop network" (0x0021), "set autoconnect settings" (0x0051) | `Refused by uqmid: data sessions are managed by uqmid, use ifup/ifdown or 'ubus call uqmid.modem.<name> up|down'` |
+| every service but CTL | "reset" (0x0000) | `Refused by uqmid: the message would change the state of uqmid's client` |
+| WDS (1) | "set IP family" (0x004d), "bind mux data port" (0x00a2), "set event report" (0x0001), "indication register" (0x0003) | same |
+| DMS (2) | "set event report" (0x0001) | same |
+| NAS (3) | "set event report" (0x0002), "register indications" (0x0003) | same |
+| WMS (5) | "set event report" (0x0001) | same |
+| UIM (11) | "register events" (0x002e) | same |
+
+The last group would change what uqmid's client of the service is set to
+or which indications it gets, which uqmid's state machines and the other
+methods rely on. uqmi sent such messages on a client of its own (see
+"Client state"); a raw request cannot, because each call is one message.
 
 ### `subscribe_indications`, `unsubscribe_indications`
 

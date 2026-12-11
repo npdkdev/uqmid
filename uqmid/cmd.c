@@ -117,6 +117,9 @@ struct cmd_run {
 	struct blob_attr *result;
 	int status;
 	char *error;
+
+	/* a job instead of a uqmi run (cmd.h) */
+	struct uqmid_cmd_job *job;
 };
 
 static LIST_HEAD(queue);
@@ -644,6 +647,10 @@ static void cmd_run_next(struct uloop_timeout *t)
 
 	current = run;
 	run->started = true;
+	if (run->job) {
+		run->job->start(run->job);
+		return;
+	}
 	run->options = true;
 	run->pos = 0;
 	if (run->timeout_ms)
@@ -716,9 +723,14 @@ void uqmid_cmd_modem_gone(struct modem *modem)
 	list_for_each_entry_safe(run, tmp, &queue, list) {
 		if (run->modem != modem)
 			continue;
+		run->modem = NULL;
+		/* a job finds out at its turn */
+		if (run->job) {
+			run->job->modem = NULL;
+			continue;
+		}
 		list_del_init(&run->list);
 		n_queued--;
-		run->modem = NULL;
 		if (run->method < 0) {
 			/* nothing ran: the call itself fails */
 			run->method = 0;
@@ -729,8 +741,43 @@ void uqmid_cmd_modem_gone(struct modem *modem)
 	}
 
 	/* the running one fails at its next step */
-	if (current && current->modem == modem)
+	if (current && current->modem == modem) {
 		current->modem = NULL;
+		if (current->job)
+			current->job->modem = NULL;
+	}
+}
+
+int uqmid_cmd_job_queue(struct uqmid_cmd_job *job)
+{
+	struct cmd_run *run;
+
+	if (n_queued >= CMD_MAX_QUEUED)
+		return -EBUSY;
+	run = cmd_run_alloc(job->modem, 0);
+	if (!run)
+		return -ENOMEM;
+	run->job = job;
+	job->run = run;
+	list_add_tail(&run->list, &queue);
+	n_queued++;
+	uloop_timeout_set(&kick_timer, 0);
+
+	return 0;
+}
+
+void uqmid_cmd_job_done(struct uqmid_cmd_job *job)
+{
+	struct cmd_run *run = job->run;
+
+	if (!list_empty(&run->list)) {
+		list_del(&run->list);
+		n_queued--;
+	}
+	if (current == run)
+		current = NULL;
+	talloc_free(run);
+	uloop_timeout_set(&kick_timer, 0);
 }
 
 /* --- ubus ------------------------------------------------------------------ */

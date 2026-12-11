@@ -36,6 +36,7 @@
 
 #include "ubus.h"
 #include "cmd.h"
+#include "request.h"
 
 struct ubus_context *ubus_ctx = NULL;
 static struct blob_buf b;
@@ -713,6 +714,7 @@ static struct ubus_method modem_instance_object_methods[] = {
 	UBUS_METHOD_NOARG("opmode", modem_get_opmode),
 	UBUS_METHOD_NOARG("networkstatus", modem_networkstatus),
 	UBUS_METHOD_NOARG("dump", modem_dump_state),
+	UBUS_METHOD("request", uqmid_request_handler, uqmid_request_policy),
 	//	{ .name = "serving_system", .handler = modem_get_serving_system},
 };
 
