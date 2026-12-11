@@ -435,3 +435,27 @@ these cases; `docs/migration.md` has the commands.
    `opkg list-installed uqmi` shows `2025.07.30~7914da43-r2`, `pidof uqmid`
    gives nothing, and the `proto qmi` interface comes up with upstream
    uqmi after `ifup`.
+
+## Phase 4: `phase4-loc`
+
+LOC and the `nmea` event (docs/ubus-api.md, service note `loc`). Do this
+outdoors, or by a window, with the GNSS antenna connected if the modem has
+one. Keep the positions out of any report: note only whether a fix came
+and how long it took.
+
+1. **Start**: `ubus listen uqmid.modem.<name>.nmea` in one shell, then
+   `ubus call uqmid.modem.<name> loc_start`. Note the reply (no data, or
+   an error such as `Not supported`) and whether `nmea` events arrive
+   about once a second. Note the sentence types seen (`$GPGGA`, `$GPRMC`,
+   `$GNGSA`, ...) and whether one indication carried several sentences
+   (several events at the same moment).
+2. **Interval**: `loc_start '{"interval_ms": "5000"}'` while it runs; the
+   events slow down (or note that the modem keeps its own rate).
+3. **Fix**: note how long until a `$GPGGA` with fix quality 1 or more.
+4. **Stop**: `loc_stop`; the events stop within a few seconds. Then
+   `loc_stop` again and note the reply.
+5. **After a modem reset**: `loc_start`, then `dms_reset` or unplug and
+   plug the modem; once the `state` event says it is back, no `nmea`
+   events come until `loc_start` is called again.
+6. **Data session**: with the interface up, `loc_start` and `loc_stop`
+   leave the session up (`status` before and after).
