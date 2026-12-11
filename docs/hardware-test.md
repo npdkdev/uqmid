@@ -511,3 +511,27 @@ field left out, and any `unknown`.
    `nas_set_system_selection '{"band_preference": "<the value noted>"}'`
    and check that nothing changes. Only if the owner wants to test it:
    remove one GSM band from the mask, check the get, then restore.
+
+## Phase 3: `phase3-client`
+
+The `uqmi` client on the router, with uqmid running and the modem added
+(name `wwan`, device `/dev/cdc-wdm0`). Compare with what upstream uqmi
+printed for the same commands on this modem, where there is a record.
+
+1. **Same output**: `uqmi -s -d /dev/cdc-wdm0 --get-versions`,
+   `--get-signal-info`, `--get-serving-system`, `--get-current-settings`,
+   `--get-pin-status`, then the same without `-s` (indented). The output is
+   what uqmi printed; exit code 0 (`echo $?`).
+2. **Names**: `uqmi -s -d wwan --get-imei` and through a symlink to the
+   device give the same answer.
+3. **Data session refused**: `uqmi -d /dev/cdc-wdm0 --stop-network
+   0xffffffff` prints the refusal, exit 255, and the
+   connection stays up (`ubus call uqmid.modem.wwan status`).
+4. **Not opened**: `strace -f -e trace=open,openat uqmi -s -d
+   /dev/cdc-wdm0 --get-versions` (if strace is installed) shows no open of
+   `/dev/cdc-wdm0`.
+5. **uqmid stopped**: `/etc/init.d/uqmid stop`, then `uqmi -d /dev/cdc-wdm0
+   --get-versions` prints `Failed to connect to uqmid`, exit 2, at once.
+   Start uqmid again.
+6. **Scan**: `time uqmi -s -d /dev/cdc-wdm0 --network-scan` finishes and
+   prints the networks, or `Request timed out` within about 32 seconds.
