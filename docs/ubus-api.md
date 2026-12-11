@@ -1,0 +1,554 @@
+# uqmid ubus API
+
+This file is the contract between uqmid, the `uqmi` client, the netifd
+protocol handler and other users such as OneManager. Method names and JSON
+fields are defined here first; code follows this file, not the other way
+round. `tests/test_api_doc.py` checks that the per-command table below matches
+the uqmi command table in `uqmi/commands*.h`.
+
+Every reply example below uses made-up values.
+
+## Conventions
+
+- Objects: `uqmid` for the daemon, `uqmid.modem.<name>` for each modem.
+  `<name>` is the name given to `add_modem` (the netifd interface name when
+  added by the protocol handler).
+- Every method answers within its timeout. A method that talks to the modem
+  takes an optional `timeout_ms` argument. The default is 5000 ms,
+  30000 ms for `nas_network_scan`. The largest accepted value is 120000 ms.
+- Errors: the ubus status code is not 0 and the reply, when there is one, is
+  `{"error": "<text>"}`. The texts for QMI errors are the strings uqmi prints
+  (`"Not supported"`, `"UIM uninitialized"`, ...), from
+  `qmi_get_error_str()`, because scripts grep for them.
+
+| ubus status | when | `error` |
+|---|---|---|
+| `INVALID_ARGUMENT` (2) | missing or bad argument, or uqmi's own argument check failed | uqmi's text, e.g. `"Invalid argument"`, or a uqmid text |
+| `NOT_FOUND` (4) | unknown modem | none |
+| `NOT_SUPPORTED` (8) | method refused by policy (see "Refused uqmi commands") | `"Refused by uqmid: ..."` |
+| `UNKNOWN_ERROR` (9) | the modem answered with a QMI error | uqmi's text, e.g. `"Not supported"` |
+| `TIMEOUT` (7) | no answer within `timeout_ms` | `"Request timed out"` |
+| `CONNECTION_FAILED` (10) | the modem is `gone` or `unresponsive` | `"Modem not available"` |
+
+- Clients: uqmid holds one client id per QMI service and uses it for its own
+  state machines and for the per-command methods. For WDS it holds one more
+  client per IP family that carries the data session; those are never used
+  by any method in this file. So `wds_set_ip_family`, `wds_bind_mux` or
+  `wds_reset` called over ubus act on the command client and cannot disturb
+  the data session.
+
+## Object `uqmid`
+
+### `add_modem`
+
+Opens the device and starts the modem state machine. Arguments:
+`name` (string, required), `device` (string, required, e.g.
+`/dev/cdc-wdm0`), `driver` (`"qmi"` default, or `"mbim"` for QMI over MBIM).
+
+```
+ubus call uqmid add_modem '{"name": "wwan", "device": "/dev/cdc-wdm0"}'
+```
+Reply: none, status 0. Status `INVALID_ARGUMENT` when a modem with that
+name exists or an argument is missing.
+
+### `remove_modem`
+
+Arguments: `name`. Brings the data session down, releases all client ids,
+closes the device and removes the ubus object.
+
+```
+ubus call uqmid remove_modem '{"name": "wwan"}'
+```
+Reply: none.
+
+### `list`
+
+No arguments.
+
+```
+ubus call uqmid list
+{
+	"modems": [
+		{ "name": "wwan", "device": "/dev/cdc-wdm0", "state": "live" }
+	]
+}
+```
+
+`state` is one of the modem states in "States" below.
+
+### `enable_gsmtap`, `disable_gsmtap`
+
+`enable_gsmtap{target}` sends a copy of every QMI message to `target`
+(default `127.0.0.1`) as GSMTAP over UDP. `disable_gsmtap` stops it.
+
+```
+ubus call uqmid enable_gsmtap '{"target": "192.0.2.10"}'
+```
+Reply: none.
+
+### `restart`, `reload`
+
+Kept from upstream uqmid. No arguments, no reply.
+
+## Object `uqmid.modem.<name>`
+
+### States
+
+`state` strings used in `list`, `dump`, `status` and the `state` event:
+
+| state | meaning |
+|---|---|
+| `resync` | talking to the modem after open (CTL sync, versions) |
+| `get_version`, `get_model` | reading device information |
+| `poweroff` | waiting for `configure` |
+| `wait_uim` | waiting for the SIM |
+| `configure_modem`, `configure_kernel` | setting data format |
+| `poweron`, `netsearch` | radio on, waiting for registration |
+| `registered` | registered, no data session |
+| `start_iface` | data session coming up |
+| `live` | data session up |
+| `liveness` | checking an unanswered modem |
+| `failed` | gave up, see `last_error` |
+| `gone` | the device node went away; waiting for it to come back |
+| `unresponsive` | the node exists but the modem does not answer CTL |
+
+`dump` keeps the existing `state` (number) and `state_name` (upper case FSM
+name) fields; the strings above are the lower case FSM names.
+
+### `configure`
+
+Sets the connection parameters. All arguments are optional strings unless
+noted; a missing one keeps its previous value, an empty string clears it.
+The names are the UCI options of `proto qmi`.
+
+| argument | meaning |
+|---|---|
+| `apn`, `v6apn` | APN for IPv4 and for IPv6 (default: `apn`) |
+| `auth` | `none`, `pap`, `chap`, `both` |
+| `username`, `password` | credentials |
+| `pin` (alias `pincode`), `puk` | SIM PIN and PUK |
+| `pdptype` | `ipv4` (default), `ipv6`, `ipv4v6` |
+| `profile`, `v6profile` | modem profile index to use instead of an APN |
+| `roaming` (bool) | allow data while roaming (default true) |
+| `modes` | network modes, same words as `--set-network-modes` |
+| `plmn` | `MCCMNC` to register to, `""` for automatic |
+| `autoconnect` (bool) | reconnect with backoff after a drop (default true) |
+| `mtu` (int) | MTU for the network interface |
+| `timeout` (int) | seconds to wait for registration before `failed` |
+
+```
+ubus call uqmid.modem.wwan configure '{"apn": "internet.example", "pdptype": "ipv4v6"}'
+```
+Reply: none. Calling `configure` while the session is up does not drop it;
+the new values apply at the next `up`.
+
+### `up`, `down`
+
+`up` starts the data session (what `ifup` does through the protocol
+handler); `down` stops it and keeps the modem registered. No arguments
+except `timeout_ms`. They return once the request is accepted; progress is
+reported by `status` and the `state` and `packet_service` events.
+
+```
+ubus call uqmid.modem.wwan up
+```
+Reply: none, or `CONNECTION_FAILED` when the modem is `gone`.
+
+### `status`
+
+No arguments. The data session as the protocol handler needs it.
+
+```
+ubus call uqmid.modem.wwan status
+{
+	"name": "wwan",
+	"state": "live",
+	"connected": true,
+	"ifname": "wwan0",
+	"data_format": "raw-ip",
+	"mux_id": 0,
+	"uptime": 3600,
+	"last_error": "",
+	"ipv4": {
+		"address": "192.0.2.20",
+		"prefix": 30,
+		"gateway": "192.0.2.21",
+		"dns": [ "192.0.2.53", "198.51.100.53" ],
+		"mtu": 1500
+	},
+	"ipv6": {
+		"address": "2001:db8:1::20",
+		"prefix": 64,
+		"gateway": "2001:db8:1::1",
+		"dns": [ "2001:db8::53" ],
+		"mtu": 1500
+	}
+}
+```
+
+`ipv4` and `ipv6` are present only for families that are up. `uptime` is
+seconds since the session came up. `last_error` is the last QMI error text
+or a uqmid reason (`"No SIM"`, `"Registration timeout"`, ...).
+
+### `dump`
+
+Existing method, fields kept as they are:
+
+```
+ubus call uqmid.modem.wwan dump
+{
+	"name": "wwan",
+	"device": "/dev/cdc-wdm0",
+	"state": 9,
+	"state_name": "LIVE",
+	"manufactor": "Example Inc",
+	"model": "EX100",
+	"rev": "1.0.0",
+	"imei": "490154203237518",
+	"imeisv": "01",
+	"meid": "",
+	"imsi": "001010000000001",
+	"iccid": "8988211000000000001",
+	"config_apn": "internet.example",
+	"roaming": true,
+	"ipv4_addr": "192.0.2.20",
+	"ipv4_netmask": "255.255.255.252",
+	"ipv4_gateway": "192.0.2.21",
+	"ipv6": "",
+	"dns1": "192.0.2.53",
+	"dns2": "198.51.100.53",
+	"sim_state": 2,
+	"sim_state_name": "READY",
+	"sim_use_upin": false,
+	"sim_pin_retries": 3,
+	"sim_puk_retries": 10
+}
+```
+
+### `opmode`
+
+Existing method. Reply `{"opmode": <int>}` or, when the modem answers with an
+error, `{"operror": <int>}`.
+
+### `networkstatus`
+
+Existing method. Asks the modem for the serving system and updates the
+cached state. No reply.
+
+### `remove`
+
+Same as `uqmid remove_modem` for this modem.
+
+### Per-command methods
+
+There is one method per uqmi command. The method runs exactly the code uqmi
+runs for that command and returns the JSON that `uqmi -s` prints for it:
+
+- the uqmi option value is passed as `value` (string);
+- the uqmi options that only set parameters (`--apn`, `--pin`,
+  `--uim-slot`, ...) are passed as arguments named after the long option with
+  `-` replaced by `_`; options without a value are bools;
+- `timeout_ms` as above.
+
+A result that uqmi prints as a JSON object is the reply as it is. A result
+that uqmi prints as a bare string, number or array is wrapped as
+`{"value": ...}`. A command that prints nothing replies with no data.
+
+```
+ubus call uqmid.modem.wwan nas_get_signal_info
+{
+	"type": "lte",
+	"rssi": -67,
+	"rsrq": -9,
+	"rsrp": -95,
+	"snr": 12.4
+}
+
+ubus call uqmid.modem.wwan dms_get_imei
+{ "value": "490154203237518" }
+
+ubus call uqmid.modem.wwan wds_get_profile_list '{"value": "3gpp"}'
+{
+	"profiles": [ ... ]
+}
+
+ubus call uqmid.modem.wwan dms_change_pin1 '{"pin": "1111", "new_pin": "2222"}'
+(no reply)
+
+ubus call uqmid.modem.wwan nas_set_system_selection '{"set_network_modes": "lte,umts"}'
+(no reply)
+
+ubus call uqmid.modem.wwan dms_get_msisdn
+Command failed: Unknown error
+{ "error": "Not supported" }
+```
+
+`nas_set_system_selection` is uqmi's hidden `--__set-system-selection` step:
+it takes `set_network_modes`, `set_network_preference` and
+`set_network_roaming` (at least one) and sends one "set system selection
+preference" request, as uqmi does for any combination of those options.
+
+The table below is generated by `scripts/uqmi-commands.py --markdown`.
+
+<!-- BEGIN uqmi-commands -->
+| ubus method | uqmi option | `value` |
+|---|---|---|
+| `ctl_version` | `--get-versions` | - |
+| `ctl_set_data_format` | `--set-data-format` | required |
+| `wds_get_packet_service_status` | `--get-data-status` | - |
+| `wds_set_ip_family` | `--set-ip-family` | required |
+| `wds_reset` | `--reset-wds` | - |
+| `wds_get_profile_settings` | `--get-profile-settings` | required |
+| `wds_set_default_profile` | `--set-default-profile` | required |
+| `wds_get_default_profile` | `--get-default-profile` | required |
+| `wds_get_profile_list` | `--get-profile-list` | required |
+| `wds_create_profile` | `--create-profile` | required |
+| `wds_modify_profile` | `--modify-profile` | required |
+| `wds_delete_profile` | `--delete-profile` | required |
+| `wds_get_current_settings` | `--get-current-settings` | - |
+| `wds_bind_mux` | `--bind-mux` | required |
+| `wds_set_lte_attach_pdn` | `--lte-attach-pdn` | required |
+| `dms_get_capabilities` | `--get-capabilities` | - |
+| `dms_get_pin_status` | `--get-pin-status` | - |
+| `dms_verify_pin1` | `--verify-pin1` | required |
+| `dms_verify_pin2` | `--verify-pin2` | required |
+| `dms_set_pin1_protection` | `--set-pin1-protection` | required |
+| `dms_set_pin2_protection` | `--set-pin2-protection` | required |
+| `dms_change_pin1` | `--change-pin1` | - |
+| `dms_change_pin2` | `--change-pin2` | - |
+| `dms_unblock_pin1` | `--unblock-pin1` | - |
+| `dms_unblock_pin2` | `--unblock-pin2` | - |
+| `dms_get_iccid` | `--get-iccid` | - |
+| `dms_get_imsi` | `--get-imsi` | - |
+| `dms_get_imei` | `--get-imei` | - |
+| `dms_get_msisdn` | `--get-msisdn` | - |
+| `dms_get_operating_mode` | `--get-device-operating-mode` | - |
+| `dms_set_operating_mode` | `--set-device-operating-mode` | required |
+| `dms_reset` | `--reset-dms` | - |
+| `dms_set_fcc_authentication` | `--fcc-auth` | - |
+| `nas_set_system_selection` | `--__set-system-selection` | - |
+| `nas_initiate_network_register` | `--network-register` | - |
+| `nas_set_plmn` | `--set-plmn` | - |
+| `nas_get_plmn` | `--get-plmn` | - |
+| `nas_network_scan` | `--network-scan` | - |
+| `nas_get_signal_info` | `--get-signal-info` | - |
+| `nas_get_serving_system` | `--get-serving-system` | - |
+| `nas_get_system_info` | `--get-system-info` | - |
+| `nas_get_lte_cphy_ca_info` | `--get-lte-cphy-ca-info` | - |
+| `nas_get_cell_location_info` | `--get-cell-location-info` | - |
+| `nas_get_tx_rx_info` | `--get-tx-rx-info` | required |
+| `wms_list_messages` | `--list-messages` | - |
+| `wms_delete_message` | `--delete-message` | required |
+| `wms_get_message` | `--get-message` | required |
+| `wms_get_raw_message` | `--get-raw-message` | required |
+| `wms_send_message` | `--send-message` | required |
+| `wda_set_data_format` | `--wda-set-data-format` | required |
+| `wda_get_data_format` | `--wda-get-data-format` | - |
+| `uim_verify_pin1` | `--uim-verify-pin1` | required |
+| `uim_verify_pin2` | `--uim-verify-pin2` | required |
+| `uim_get_sim_state` | `--uim-get-sim-state` | - |
+| `uim_power_off` | `--uim-power-off` | - |
+| `uim_power_on` | `--uim-power-on` | - |
+| `uim_open_logical_channel` | `--uim-channel-open` | required |
+| `uim_close_logical_channel` | `--uim-channel-close` | - |
+| `uim_send_apdu` | `--uim-apdu-send` | required |
+
+| service | argument | uqmi option | type |
+|---|---|---|---|
+| wds | `apn` | `--apn` | string |
+| wds | `auth_type` | `--auth-type` | string |
+| wds | `username` | `--username` | string |
+| wds | `password` | `--password` | string |
+| wds | `ip_family` | `--ip-family` | string |
+| wds | `autoconnect` | `--autoconnect` | bool |
+| wds | `profile` | `--profile` | string |
+| wds | `pdp_type` | `--pdp-type` | string |
+| wds | `no_roaming` | `--no-roaming` | string |
+| wds | `endpoint_type` | `--endpoint-type` | string |
+| wds | `endpoint_iface` | `--endpoint-iface` | string |
+| dms | `pin` | `--pin` | string |
+| dms | `puk` | `--puk` | string |
+| dms | `new_pin` | `--new-pin` | string |
+| nas | `set_network_modes` | `--set-network-modes` | string |
+| nas | `mcc` | `--mcc` | string |
+| nas | `mnc` | `--mnc` | string |
+| nas | `set_network_preference` | `--set-network-preference` | string |
+| nas | `set_network_roaming` | `--set-network-roaming` | string |
+| wms | `storage` | `--storage` | string |
+| wms | `send_message_smsc` | `--send-message-smsc` | string |
+| wms | `send_message_target` | `--send-message-target` | string |
+| wms | `send_message_flash` | `--send-message-flash` | bool |
+| wda | `dl_aggregation_protocol` | `--dl-aggregation-protocol` | string |
+| wda | `dl_datagram_max_count` | `--dl-datagram-max-count` | string |
+| wda | `dl_datagram_max_size` | `--dl-datagram-max-size` | string |
+| wda | `ul_aggregation_protocol` | `--ul-aggregation-protocol` | string |
+| wda | `ul_datagram_max_count` | `--ul-datagram-max-count` | string |
+| wda | `ul_datagram_max_size` | `--ul-datagram-max-size` | string |
+| wda | `flow_control` | `--flow-control` | string |
+| uim | `uim_slot` | `--uim-slot` | string |
+| uim | `uim_channel_id` | `--uim-channel-id` | string |
+
+Not exported (refused): `--sync`, `--set-client-id`, `--get-client-id`, `--start-network`, `--stop-network`, `--set-autoconnect`.
+<!-- END uqmi-commands -->
+
+Each method accepts the arguments of its own service only. `wds_*`
+parameter arguments are passed on although only `--start-network` used most
+of them; that keeps the uqmi semantics for `--create-profile` and
+`--modify-profile`.
+
+### Refused uqmi commands
+
+uqmid owns the data session and the client ids, so these uqmi commands are not
+exported and the `uqmi` client refuses them:
+
+| uqmi option | error text |
+|---|---|
+| `--start-network`, `--stop-network`, `--set-autoconnect` | `Refused by uqmid: data sessions are managed by uqmid, use ifup/ifdown or 'ubus call uqmid.modem.<name> up|down'` |
+| `--get-client-id`, `--set-client-id` | `Refused by uqmid: client ids are managed by uqmid` |
+| `--sync` | `Refused by uqmid: --sync would release the client ids of uqmid` |
+| `--keep-client-id`, `--release-client-id` | accepted and ignored (uqmid keeps its clients) |
+
+This is the only allowed difference from upstream uqmi output.
+
+### `uqmi`
+
+Runs a whole uqmi command line the way upstream uqmi does: parameter options
+first, in the order given, then the commands, in the order given, stopping at
+the first error. The `uqmi` client uses this so that every combination of
+options behaves as before.
+
+Arguments: `args` (array of strings: long option names with leading `--` and
+their values, as uqmi's getopt would see them after `-d`, `-s`, `-t` are
+removed), `timeout_ms` (the whole run; default 5000 per request, 30000 for a
+network scan).
+
+```
+ubus call uqmid.modem.wwan uqmi '{"args": ["--get-pin-status", "--get-iccid"]}'
+{
+	"ok": true,
+	"output": [
+		{ "value": { "pin1_status": "verified", "pin1_verify_tries": 3,
+			     "pin1_unblock_tries": 10, "pin2_status": "not_verified",
+			     "pin2_verify_tries": 3, "pin2_unblock_tries": 10 } },
+		{ "value": "8988211000000000001" }
+	]
+}
+```
+
+`output` holds one entry for each step that uqmi would print, in order.
+`value` is the JSON value uqmi prints; when the printed value is a named
+member (uqmi prints `"name": value`), the entry also has `"name"`. The
+client rebuilds the blob and formats it with the same libubox call, so the
+text is identical byte for byte, in single line and indented mode.
+
+`ok` false means uqmi would exit with -1: the last entry holds the error
+text. When the run stopped on a timeout the reply also has
+`"timed_out": true`; the last entry is then `"Unknown error"`, which is what
+upstream uqmi prints for a cancelled request, and the client prints
+`Request timed out` on stderr as uqmi does.
+
+An unknown option or a refused one gives `ok` false with the error as the
+only entry, before anything is sent to the modem.
+
+### `request`
+
+Sends one raw QMI message on uqmid's client for that service.
+
+Arguments: `service` (int), `message` (int), `tlvs` (array of
+`{"type": int, "value": "<hex>"}`), `timeout_ms`.
+
+```
+ubus call uqmid.modem.wwan request '{"service": 2, "message": 37, "tlvs": []}'
+{
+	"result": 0,
+	"error": 0,
+	"tlvs": [
+		{ "type": 2, "value": "00000000" },
+		{ "type": 17, "value": "343930313534323033323337353138" }
+	]
+}
+```
+
+A QMI error in the result TLV is not a ubus error: the reply has the
+`result` and `error` numbers. ubus errors are used for timeouts and bad
+arguments only. Refused with `NOT_SUPPORTED`: every CTL message except "get
+version info" (0x0021), and WDS "start network" (0x0020), "stop network"
+(0x0021) and "set autoconnect settings" (0x0051).
+
+### `subscribe_indications`, `unsubscribe_indications`
+
+Arguments: `event` (one of the event names in "Events"). Turns the matching
+indications on in the modem (and off when the last subscriber leaves) so the
+event is sent. `signal` also takes `thresholds` (array of RSSI dBm values).
+
+```
+ubus call uqmid.modem.wwan subscribe_indications '{"event": "signal", "thresholds": [-100, -85, -70]}'
+```
+Reply: none. Subscriptions are counted per call; `unsubscribe_indications`
+undoes one.
+
+### Methods beyond uqmi
+
+Added in phase 4 for OneManager (plan section 5). Same conventions as the
+per-command methods. Field names follow libqmi's names in snake case.
+
+| method | arguments | reply |
+|---|---|---|
+| `dms_get_ids` | - | `{"esn", "imei", "meid", "imeisv"}` (missing ones left out) |
+| `dms_get_model`, `dms_get_revision`, `dms_get_manufacturer` | - | `{"value": "<text>"}` |
+| `nas_get_home_network` | - | `{"mcc", "mnc", "description"}` |
+| `nas_get_operator_name` | - | `{"spn", "plmn_name", "long_name", "short_name"}` |
+| `nas_get_rf_band_info` | - | `{"bands": [{"radio_interface", "band", "channel", "bandwidth"}]}` |
+| `nas_get_system_selection` | - | `{"mode_preference": [..], "band_preference": "<hex>", "lte_band_preference": [<band numbers>], "roaming_preference", "network_selection"}` |
+| `nas_set_system_selection` | adds `band_preference` (hex), `lte_bands` (array of band numbers, sent in the extended LTE band TLV) | none |
+| `uim_read_transparent` | `file_id` (int), `path` (hex), `uim_slot` | `{"data": "<hex>"}` |
+| `sar_get_state` | - | `{"state": <int>}` |
+| `sar_set_state` | `state` (int) | none |
+| `loc_start`, `loc_stop` | `interval_ms` for start | none; NMEA arrives as the `nmea` event |
+| `tmd_get_devices` | - | `{"devices": ["<id>", ...]}` |
+| `tmd_get_level` | `device` (string) | `{"level": <int>, "mitigation": <int>}` |
+
+Exact field lists are fixed in this file before each method is coded.
+
+## Events
+
+Sent with `ubus send` as `uqmid.modem.<name>.<event>`. Every event has
+`"name"`.
+
+| event | when | fields |
+|---|---|---|
+| `state` | modem state changes, including `gone` and `unresponsive` | `state`, `previous`, `reason` |
+| `sim` | SIM state changes | `state` (`ready`, `pin_required`, `puk_required`, `absent`, `error`), `pin_retries`, `puk_retries` |
+| `serving_system` | NAS serving system indication | same fields as `nas_get_serving_system` |
+| `packet_service` | WDS packet service status indication | `connected` (bool), `family` (`ipv4`/`ipv6`), `reason` |
+| `signal` | NAS signal indication (subscription) | same fields as `nas_get_signal_info` |
+| `sms_new` | WMS event report (subscription) | `storage`, `index` |
+| `nmea` | LOC NMEA indication (subscription) | `sentence` |
+
+`state`, `sim`, `serving_system` and `packet_service` are always sent. The
+others only while somebody is subscribed.
+
+```
+ubus listen uqmid.modem.wwan.state
+{ "uqmid.modem.wwan.state": { "name": "wwan", "state": "gone", "previous": "live", "reason": "device removed" } }
+```
+
+## The `uqmi` client
+
+`uqmi` keeps its command line. It never opens the device:
+
+- `-d <device>` names the modem: the client calls `uqmid list` and uses the
+  modem whose `device` matches (also through symlinks), or whose `name`
+  matches. No match: `Failed to open device` on stderr, exit code 2, as
+  before.
+- `-s`, `-t <ms>` keep their meaning; `-t` is passed as `timeout_ms`.
+- `-m` (MBIM) is ignored: the driver was chosen at `add_modem`.
+- everything else goes to the `uqmi` method; the client prints `output`
+  exactly as uqmi did and exits 0 if `ok`, else -1 (255).
+- uqmid not running: `Failed to connect to uqmid` on stderr, exit code 2.
+- the client waits at most `timeout_ms` plus 2 seconds for ubus.
+
+## Changing this file
+
+Add new methods and fields; do not rename or remove existing ones. A change
+here comes in the same commit as, or before, the code that implements it.
