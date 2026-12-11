@@ -477,3 +477,37 @@ Tested against the fake device only.
 5. **Reconnect**: after `ifdown`/`ifup` of the interface and after a USB
    replug, note whether the state stayed or went back to 0 (the modem's
    behaviour, not uqmid's: uqmid never sets the state on its own).
+
+## Phase 4: `phase4-nas`
+
+The NAS methods beyond uqmi. Run each with the modem added and the SIM
+registered; where qmicli is at hand (another router, or uqmid stopped),
+compare with the qmicli command named. Note any reply that differs, any
+field left out, and any `unknown`.
+
+1. **Home network**: `nas_get_home_network`; compare `mcc`, `mnc` and
+   `description` with `qmicli -d /dev/cdc-wdm0 --nas-get-home-network`. On
+   a SIM with a three digit MNC, `includes_pcs_digit` is `true`.
+2. **Operator name**: `nas_get_operator_name`; compare with
+   `qmicli --nas-get-operator-name`. Note which of `spn`, `plmn_name`,
+   `long_name`, `short_name` the modem sends, and whether the names show
+   accented letters right (a UCS-2 or GSM coded name).
+3. **RF band info**: `nas_get_rf_band_info` on LTE, and on 5G NR where the
+   modem and the network have it; compare `band` and `channel` with
+   `qmicli --nas-get-rf-band-info` and with `nas_get_lte_cphy_ca_info`.
+   Note whether `bandwidth` shows (newer modems send it).
+4. **System selection**: `nas_get_system_selection`; compare with
+   `qmicli --nas-get-system-selection-preference` (mode preference, band
+   preference, LTE bands, roaming, network selection). Note whether the
+   modem sends the extended LTE band TLV (bands above 64 show then).
+5. **LTE band lock**: note `lte_band_preference` first. Then
+   `nas_set_system_selection '{"lte_bands": "<the band in use>"}'`,
+   `nas_get_system_selection` shows only that band and the modem stays
+   registered (`nas_get_serving_system`). Restore with
+   `'{"lte_bands": "<the list noted first>"}'`. On a modem that knows band
+   66 or 71: `'{"lte_bands": "<list>,66"}'` (sent in the extended TLV);
+   note whether the modem accepts it or answers an error.
+6. **Band preference**: note `band_preference`, set it back unchanged with
+   `nas_set_system_selection '{"band_preference": "<the value noted>"}'`
+   and check that nothing changes. Only if the owner wants to test it:
+   remove one GSM band from the mask, check the get, then restore.
