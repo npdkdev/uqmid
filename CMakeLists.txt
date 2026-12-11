@@ -11,6 +11,9 @@ SET(CMAKE_SHARED_LIBRARY_LINK_C_FLAGS "")
 
 # Keep the binaries small: drop code and data nothing refers to.
 ADD_DEFINITIONS(-ffunction-sections -fdata-sections)
+# Plain C with no exceptions or backtraces: the unwind tables (.eh_frame)
+# are dead weight, about 28 KB of the stripped aarch64 binary.
+ADD_DEFINITIONS(-fno-asynchronous-unwind-tables -fno-unwind-tables)
 SET(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--gc-sections")
 
 FIND_PATH(ubox_include_dir libubox/usock.h)
