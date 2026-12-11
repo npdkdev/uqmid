@@ -10,6 +10,7 @@ import time
 import unittest
 
 from golden import GoldenTestCase, OBJ
+from harness import wait_for
 
 DMS = 0x02
 DMS_GET_IMEI = 0x25
@@ -83,6 +84,31 @@ class Engine(GoldenTestCase):
         # nas_set_system_selection runs only when an option queued it
         self.assertEqual(self.call("nas_set_system_selection", {}),
                          (2, {"error": "Missing argument"}))
+
+    def test_client_state_does_not_outlive_the_run(self):
+        # --set-ip-family changes the WDS client it is sent on. uqmi sent it
+        # on a client of its own, released at exit; uqmid sends such a run
+        # on a client of its own too, released when the run ends.
+        WDS, SET_IP_FAMILY, GET_CURRENT_SETTINGS = 0x01, 0x4d, 0x2d
+        reply = self.golden("--set-ip-family", "ipv6", "--get-current-settings")
+        self.assertTrue(reply["ok"])
+        run_log = self.dev.log()
+        _, v4 = self.golden_method("wds_get_current_settings")
+        self.assertNotEqual(reply["output"][-1]["value"], v4, "the IPv6 settings came back")
+        next_log = self.dev.log()
+
+        def clients(log, message):
+            return [e["client"] for e in log if (e["service"], e["message"]) == (WDS, message)]
+
+        own = clients(run_log, SET_IP_FAMILY)
+        self.assertEqual(len(own), 1)
+        self.assertEqual(clients(run_log, GET_CURRENT_SETTINGS), own,
+                         "the run's requests share its client")
+        main = clients(next_log, GET_CURRENT_SETTINGS)
+        self.assertEqual(len(main), 1)
+        self.assertNotEqual(main, own, "the next call uses uqmid's client")
+        wait_for(lambda: self.dev.cmd(cmd="cids")["cids"].get(str(WDS)) == main,
+                 what="the run's client released, uqmid's kept")
 
     def test_modem_gone(self):
         self.dev.cmd(cmd="delay", ms=1000)

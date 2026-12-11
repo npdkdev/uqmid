@@ -48,6 +48,9 @@ struct qmi_service {
 	/* a second client of the same service (e.g. WDS for IPv6); not
 	 * returned by uqmi_service_find() */
 	bool extra;
+	/* a client of one uqmi command run (uqmid/cmd.c); returned by neither
+	 * uqmi_service_find() nor uqmi_service_find_extra() */
+	bool run_client;
 	/* timeouts in a row; reset by any answer */
 	unsigned int timeouts;
 
