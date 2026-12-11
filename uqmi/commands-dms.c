@@ -404,6 +404,71 @@ cmd_dms_get_imei_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qm
 	return QMI_CMD_REQUEST;
 }
 
+static void cmd_dms_get_ids_cb(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg)
+{
+	struct qmi_dms_get_ids_response res;
+
+	qmi_parse_dms_get_ids_response(msg, &res);
+	if (res.data.esn)
+		blobmsg_add_string(&status, "esn", res.data.esn);
+	if (res.data.imei)
+		blobmsg_add_string(&status, "imei", res.data.imei);
+	if (res.data.meid)
+		blobmsg_add_string(&status, "meid", res.data.meid);
+	if (res.data.imei_software_version)
+		blobmsg_add_string(&status, "imeisv", res.data.imei_software_version);
+}
+
+#define cmd_dms_get_ids_prepare cmd_dms_get_imei_prepare
+
+static void cmd_dms_get_model_cb(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg)
+{
+	struct qmi_dms_get_model_response res;
+
+	qmi_parse_dms_get_model_response(msg, &res);
+	if (res.data.model)
+		blobmsg_add_string(&status, NULL, res.data.model);
+}
+
+static enum qmi_cmd_result
+cmd_dms_get_model_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg, char *arg)
+{
+	qmi_set_dms_get_model_request(msg);
+	return QMI_CMD_REQUEST;
+}
+
+static void cmd_dms_get_revision_cb(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg)
+{
+	struct qmi_dms_get_revision_response res;
+
+	qmi_parse_dms_get_revision_response(msg, &res);
+	if (res.data.revision)
+		blobmsg_add_string(&status, NULL, res.data.revision);
+}
+
+static enum qmi_cmd_result
+cmd_dms_get_revision_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg, char *arg)
+{
+	qmi_set_dms_get_revision_request(msg);
+	return QMI_CMD_REQUEST;
+}
+
+static void cmd_dms_get_manufacturer_cb(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg)
+{
+	struct qmi_dms_get_manufacturer_response res;
+
+	qmi_parse_dms_get_manufacturer_response(msg, &res);
+	if (res.data.manufacturer)
+		blobmsg_add_string(&status, NULL, res.data.manufacturer);
+}
+
+static enum qmi_cmd_result
+cmd_dms_get_manufacturer_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg, char *arg)
+{
+	qmi_set_dms_get_manufacturer_request(msg);
+	return QMI_CMD_REQUEST;
+}
+
 #define cmd_dms_reset_cb no_cb
 static enum qmi_cmd_result
 cmd_dms_reset_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg, char *arg)
