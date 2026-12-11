@@ -198,6 +198,14 @@ in `docs/phase2-parallel.md`.
   state lives in one file per service, so the service branches never edit
   `fakeqmi.py`. The WDA answer moved out of `default-modem.json` into
   `tests/fake/wda.py`; the phase 1 tests pass with it.
+- **Commands that change their client get a client of their own.**
+  `--set-ip-family`, `--wds-bind-mux-data-port` and `--wds-reset` changed
+  only uqmi's own client, which went away when uqmi exited. Sent on
+  uqmid's main WDS client the change would stay (found by the wds worker).
+  A run with one of them now allocates a WDS client for that run and
+  releases it at the end (`own_client` in `uqmid/cmd_table.c`). Other
+  services may have commands like that; a service branch that finds one
+  adds it to that list on the base branch.
 - **Upstream bug fixed: `--wda-set-data-format <unknown>`** sent an
   uninitialized link layer protocol. It is now initialized to "unknown", so
   uqmi's own check refuses it with its own text. Not golden-tested, because

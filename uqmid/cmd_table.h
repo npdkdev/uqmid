@@ -55,6 +55,9 @@ struct uqmi_cmd_info {
 	const char *refused;
 	/* reached only through options (--__set-system-selection) */
 	bool hidden;
+	/* changes the state of the QMI client it is sent on: a run with it
+	 * gets a client of its own for that service (docs/ubus-api.md) */
+	bool own_client;
 };
 
 int uqmi_cmd_count(void);

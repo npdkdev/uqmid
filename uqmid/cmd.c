@@ -69,6 +69,20 @@ struct cmd_req_guard {
 	struct cmd_run *run;
 };
 
+#define CMD_RUN_CLIENTS 2
+
+/* a client of its own for one service, for the length of a run */
+struct cmd_client {
+	int type;
+	struct qmi_service *service;
+	struct cmd_client_guard *guard;
+};
+
+/* talloc child of the service: tells the run when the service goes */
+struct cmd_client_guard {
+	struct cmd_client *client;
+};
+
 struct cmd_run {
 	struct list_head list;
 	/* NULL once the modem is removed */
@@ -82,6 +96,8 @@ struct cmd_run {
 	int n_steps;
 	int pos;
 	bool options;
+
+	struct cmd_client clients[CMD_RUN_CLIENTS];
 
 	/* timeout_ms of the call: the whole run must end by then */
 	unsigned int timeout_ms;
@@ -145,11 +161,39 @@ static int cmd_add_step(struct cmd_run *run, int idx, const char *arg)
 	return 0;
 }
 
+static int cmd_client_guard_destructor(struct cmd_client_guard *guard)
+{
+	if (guard->client) {
+		guard->client->service = NULL;
+		guard->client->guard = NULL;
+	}
+	return 0;
+}
+
+/* release the clients of the run; their requests are over */
+static void cmd_run_release_clients(struct cmd_run *run)
+{
+	int i;
+
+	for (i = 0; i < CMD_RUN_CLIENTS; i++) {
+		struct cmd_client *client = &run->clients[i];
+		struct qmi_service *service = client->service;
+
+		if (!service)
+			continue;
+		client->guard->client = NULL;
+		client->guard = NULL;
+		client->service = NULL;
+		uqmi_service_close(service);
+	}
+}
+
 static int cmd_run_destructor(struct cmd_run *run)
 {
 	uloop_timeout_cancel(&run->next);
 	if (run->guard)
 		run->guard->run = NULL;
+	cmd_run_release_clients(run);
 	blob_buf_free(&run->out);
 	return 0;
 }
@@ -393,6 +437,63 @@ static int cmd_guard_destructor(struct cmd_req_guard *guard)
 	return 0;
 }
 
+/* does any step of the run change the state of its client of this type? */
+static bool cmd_run_needs_own_client(struct cmd_run *run, int type)
+{
+	int i;
+
+	for (i = 0; i < run->n_steps; i++) {
+		const struct uqmi_cmd_info *c = uqmi_cmd_get(run->steps[i].idx);
+
+		if (c->type == type && c->own_client)
+			return true;
+	}
+	return false;
+}
+
+/*
+ * The client a step is sent on: uqmid's main client of the service, or,
+ * when a step of the run changes the state of its client (the IP family
+ * of a WDS client, ...), a new client that is released when the run ends,
+ * as uqmi's client was released when uqmi exited.
+ */
+static struct qmi_service *cmd_service(struct cmd_run *run, struct qmi_dev *qmi, int type)
+{
+	struct cmd_client *client = NULL;
+	struct qmi_service *service;
+	int i;
+
+	if (type == QMI_SERVICE_CTL)
+		return qmi->ctrl;
+	if (!cmd_run_needs_own_client(run, type))
+		return uqmi_service_find_or_init(qmi, type);
+
+	for (i = 0; i < CMD_RUN_CLIENTS; i++) {
+		if (run->clients[i].service && run->clients[i].type == type)
+			return run->clients[i].service;
+		if (!run->clients[i].service && !client)
+			client = &run->clients[i];
+	}
+	if (!client)
+		return NULL;
+
+	service = uqmi_service_create(qmi, type);
+	if (!service)
+		return NULL;
+	service->run_client = true;
+	client->guard = talloc_zero(service, struct cmd_client_guard);
+	if (!client->guard) {
+		uqmi_service_close(service);
+		return NULL;
+	}
+	client->guard->client = client;
+	talloc_set_destructor(client->guard, cmd_client_guard_destructor);
+	client->type = type;
+	client->service = service;
+
+	return service;
+}
+
 static int cmd_send(struct cmd_run *run, int idx, char *arg)
 {
 	const struct uqmi_cmd_info *c = uqmi_cmd_get(idx);
@@ -403,10 +504,7 @@ static int cmd_send(struct cmd_run *run, int idx, char *arg)
 	enum uqmi_step res;
 	void *msg;
 
-	if (c->type == QMI_SERVICE_CTL)
-		service = qmi->ctrl;
-	else
-		service = uqmi_service_find_or_init(qmi, c->type);
+	service = cmd_service(run, qmi, c->type);
 	if (!service) {
 		uqmi_cmd_add_error("Failed to connect to service");
 		return -1;
