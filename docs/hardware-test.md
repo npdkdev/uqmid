@@ -251,3 +251,24 @@ modem added and the SIM ready (PIN entered):
    hang.
 6. **Dual SIM modem**: with a card in slot 2, `uim_slot` `2` and the ICCID
    of step 1.
+
+## Phase 4: `phase4-tmd`
+
+TMD (0x18) was defined by hand from the ids in `docs/plan.md`; only the
+fake device has answered it so far. With the modem added (any state):
+
+1. **Device list**: `ubus call uqmid.modem.<name> tmd_get_devices`. Note
+   the reply. Expected: `devices` names the modem's mitigation devices
+   (on Qualcomm modems ids like `pa`, `modem`, `modem_skin`) and
+   `max_level` a small number for each. An error, an empty list on a modem
+   that OneManager reads levels from, or ids that look cut or garbled
+   mean the list layout in `data/qmi-service-tmd.json` is wrong: note the
+   reply and the `uqmid` log lines (`logread -e uqmid`).
+2. **Level**: `ubus call uqmid.modem.<name> tmd_get_level '{"value":
+   "<id>"}'` for each id of step 1. Expected: `level` and `mitigation`
+   between 0 and that device's `max_level`, the same numbers OneManager
+   shows for it. Note any id that answers an error.
+3. **Unknown id**: `tmd_get_level '{"value": "no_such_device"}'`. Note
+   the error text (the fake device answers "Invalid argument").
+4. **No TMD**: on a modem without the service, both methods answer an
+   error and uqmid stays up (`ubus call uqmid.modem.<name> status`).

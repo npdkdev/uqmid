@@ -7,3 +7,6 @@ They are used as data only; no libqmi C code is copied.
 
 Files added in this fork (one line each: file, source, libqmi commit or
 "written by hand", what was kept):
+qmi-service-tmd.json: written by hand (libqmi has no TMD data file), from
+  the ids in docs/plan.md section 5; only "get mitigation device list"
+  (0x0020) and "get mitigation level" (0x0022).

@@ -1,0 +1,65 @@
+[
+  // Thermal Mitigation Device service (TMD, 0x18), written by hand for
+  // uqmid: libqmi has no TMD data file. Message ids and TLVs come from
+  // docs/plan.md, section 5 (as OneManager sends them over raw QMUX):
+  // get device list 0x0020, get level 0x0022 with the device id in TLV
+  // 0x01 and the level in reply TLVs 0x10 and 0x11. The layout of the
+  // device id (a string with a one byte length, at most 32 bytes) and of
+  // the list (a one byte count of id and maximum level) is the usual QMI
+  // encoding of such fields; it is checked on a modem in
+  // docs/hardware-test.md (phase 4, tmd). Only the messages uqmid uses.
+
+  // *********************************************************************************
+  {  "name"    : "TMD",
+     "type"    : "Service" },
+
+  // *********************************************************************************
+  {  "name"    : "QMI Client TMD",
+     "type"    : "Client" },
+
+  // *********************************************************************************
+  {  "name"    : "QMI Message TMD",
+     "type"    : "Message-ID-Enum" },
+
+  // *********************************************************************************
+  {  "name"    : "Get Mitigation Device List",
+     "type"    : "Message",
+     "service" : "TMD",
+     "id"      : "0x0020",
+     "output"  : [ { "common-ref" : "Operation Result" },
+                   { "name"               : "Mitigation Device List",
+                     "id"                 : "0x10",
+                     "type"               : "TLV",
+                     "format"             : "array",
+                     "size-prefix-format" : "guint8",
+                     "array-element"      : { "format"   : "sequence",
+                                              "contents" : [ { "name"   : "Id",
+                                                               "format" : "string" },
+                                                             { "name"     : "Max Level",
+                                                               "format"   : "guint8" } ] },
+                     "prerequisites"      : [ { "common-ref" : "Success" } ] } ] },
+
+  // *********************************************************************************
+  {  "name"    : "Get Mitigation Level",
+     "type"    : "Message",
+     "service" : "TMD",
+     "id"      : "0x0022",
+     "input"   : [ { "name"               : "Mitigation Device",
+                     "id"                 : "0x01",
+                     "type"               : "TLV",
+                     "mandatory"          : "yes",
+                     "format"             : "string",
+                     "size-prefix-format" : "guint8",
+                     "max-size"           : "32" } ],
+     "output"  : [ { "common-ref" : "Operation Result" },
+                   { "name"          : "Current Level",
+                     "id"            : "0x10",
+                     "type"          : "TLV",
+                     "format"        : "guint8",
+                     "prerequisites" : [ { "common-ref" : "Success" } ] },
+                   { "name"          : "Requested Level",
+                     "id"            : "0x11",
+                     "type"          : "TLV",
+                     "format"        : "guint8",
+                     "prerequisites" : [ { "common-ref" : "Success" } ] } ] }
+]
