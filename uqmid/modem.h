@@ -45,6 +45,31 @@ struct modem_config {
 	uint32_t mtu;
 };
 
+enum modem_bearer_family {
+	MODEM_BEARER_IPV4,
+	MODEM_BEARER_IPV6,
+	__MODEM_BEARER_MAX
+};
+
+struct modem_bearer {
+	/* the configured pdptype asks for this family */
+	bool wanted;
+	/* start network gave a packet data handle */
+	bool up;
+	/* restarting a session the WDS client still had */
+	bool restart;
+	/* QMI error of the last start network, 0 on success */
+	int start_err;
+	uint32_t handle;
+	/* from get current settings; ss_family is 0 until they arrived */
+	struct sockaddr_storage addr;
+	uint8_t prefix;
+	struct sockaddr_storage gateway;
+	struct sockaddr_storage dns1;
+	struct sockaddr_storage dns2;
+	uint32_t mtu;
+};
+
 struct wwan_conf {
 	bool raw_ip;
 	bool pass_through;
@@ -103,24 +128,14 @@ struct modem {
 		char *error;
 	} state;
 
-	/* TODO: add multiple bearer support later */
-	struct {
-		/* The QMI internal handle */
-		uint32_t packet_data_handle;
-		/* either ipv4, ipv6, ipv46 */
-		int pdp_type;
-		/* valid v4_addr and ipv46 */
-		struct sockaddr_in v4_addr;
-		struct sockaddr_in v4_netmask;
-		struct sockaddr_in v4_gateway;
-		/* valid v6 and ipv46 */
-		struct sockaddr_in6 v6;
-		struct sockaddr_storage dns1;
-		struct sockaddr_storage dns2;
-		uint32_t mtu;
-		/* when the session came up, for status' uptime */
-		time_t start;
-	} brearer;
+	/* one data session per IP family, see docs/ubus-api.md */
+	struct modem_bearer bearer[__MODEM_BEARER_MAX];
+	/* when the session came up, for status' uptime */
+	time_t session_start;
+	/* start network answers LIVE waits for */
+	unsigned int starts_pending;
+	/* stop network answers down waits for */
+	unsigned int stops_pending;
 
 	/* the protocol handler asked for a data session (up), see docs/ubus-api.md */
 	bool want_up;

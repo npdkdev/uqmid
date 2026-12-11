@@ -459,68 +459,74 @@ static int modem_down(struct ubus_context *ctx, struct ubus_object *obj, struct 
 	return UBUS_STATUS_OK;
 }
 
-static int netmask_prefix(const struct sockaddr_in *mask)
+static const char *sockaddr_str(const struct sockaddr_storage *ss, char *buf, size_t len)
 {
-	uint32_t m = ntohl(mask->sin_addr.s_addr);
-	int prefix = 0;
-
-	while (m & 0x80000000) {
-		prefix++;
-		m <<= 1;
-	}
-	return prefix;
-}
-
-static void blob_add_dns(struct blob_buf *blob, const struct sockaddr_storage *dns, int family)
-{
-	char buf[INET6_ADDRSTRLEN];
 	const void *addr;
 
-	if (dns->ss_family != family)
-		return;
+	switch (ss->ss_family) {
+	case AF_INET:
+		addr = &((const struct sockaddr_in *)ss)->sin_addr;
+		break;
+	case AF_INET6:
+		addr = &((const struct sockaddr_in6 *)ss)->sin6_addr;
+		break;
+	default:
+		return NULL;
+	}
 
-	if (family == AF_INET)
-		addr = &((const struct sockaddr_in *)dns)->sin_addr;
-	else
-		addr = &((const struct sockaddr_in6 *)dns)->sin6_addr;
+	return inet_ntop(ss->ss_family, addr, buf, len);
+}
 
-	if (inet_ntop(family, addr, buf, sizeof(buf)))
+/* a bearer counts as connected once its addresses arrived */
+static bool bearer_connected(struct modem *modem, int idx)
+{
+	return modem->fi->state == MODEM_ST_LIVE && modem->bearer[idx].up && modem->bearer[idx].addr.ss_family;
+}
+
+static void blob_add_bearer(struct blob_buf *blob, struct modem *modem, int idx, const char *name)
+{
+	struct modem_bearer *bearer = &modem->bearer[idx];
+	char buf[INET6_ADDRSTRLEN];
+	void *table, *array;
+	uint32_t mtu = modem->config.mtu ? modem->config.mtu : bearer->mtu;
+
+	table = blobmsg_open_table(blob, name);
+	blobmsg_add_string(blob, "address", sockaddr_str(&bearer->addr, buf, sizeof(buf)));
+	blobmsg_add_u32(blob, "prefix", bearer->prefix);
+	if (sockaddr_str(&bearer->gateway, buf, sizeof(buf)))
+		blobmsg_add_string(blob, "gateway", buf);
+	array = blobmsg_open_array(blob, "dns");
+	if (sockaddr_str(&bearer->dns1, buf, sizeof(buf)))
 		blobmsg_add_string(blob, NULL, buf);
+	if (sockaddr_str(&bearer->dns2, buf, sizeof(buf)))
+		blobmsg_add_string(blob, NULL, buf);
+	blobmsg_close_array(blob, array);
+	if (mtu)
+		blobmsg_add_u32(blob, "mtu", mtu);
+	blobmsg_close_table(blob, table);
 }
 
 static int modem_status(struct ubus_context *ctx, struct ubus_object *obj, struct ubus_request_data *req,
 			const char *method, struct blob_attr *msg)
 {
 	struct modem *modem = container_of(obj, struct modem, ubus);
-	bool connected = modem->fi->state == MODEM_ST_LIVE && modem->brearer.v4_addr.sin_family == AF_INET;
-	char state[32], buf[INET_ADDRSTRLEN];
-	void *table, *array;
-	uint32_t mtu;
+	bool v4 = bearer_connected(modem, MODEM_BEARER_IPV4);
+	bool v6 = bearer_connected(modem, MODEM_BEARER_IPV6);
+	char state[32];
 
 	blob_buf_init(&b, 0);
 	blobmsg_add_string(&b, "name", modem->name);
 	blobmsg_add_string(&b, "state", uqmid_state_str(osmo_fsm_inst_state_name(modem->fi), state, sizeof(state)));
-	blobmsg_add_u8(&b, "connected", connected);
+	blobmsg_add_u8(&b, "connected", v4 || v6);
 	blobmsg_add_string(&b, "ifname", modem->wwan.dev ? modem->wwan.dev : "");
 	blobmsg_add_string(&b, "data_format", "raw-ip");
 	blobmsg_add_u32(&b, "mux_id", 0);
-	blobmsg_add_u32(&b, "uptime", connected ? (uint32_t)(time(NULL) - modem->brearer.start) : 0);
+	blobmsg_add_u32(&b, "uptime", (v4 || v6) ? (uint32_t)(time(NULL) - modem->session_start) : 0);
 	blobmsg_add_string(&b, "last_error", modem->last_error ? modem->last_error : "");
-
-	if (connected) {
-		mtu = modem->config.mtu ? modem->config.mtu : modem->brearer.mtu;
-		table = blobmsg_open_table(&b, "ipv4");
-		blobmsg_add_string(&b, "address", inet_ntop(AF_INET, &modem->brearer.v4_addr.sin_addr, buf, sizeof(buf)));
-		blobmsg_add_u32(&b, "prefix", netmask_prefix(&modem->brearer.v4_netmask));
-		blobmsg_add_string(&b, "gateway", inet_ntop(AF_INET, &modem->brearer.v4_gateway.sin_addr, buf, sizeof(buf)));
-		array = blobmsg_open_array(&b, "dns");
-		blob_add_dns(&b, &modem->brearer.dns1, AF_INET);
-		blob_add_dns(&b, &modem->brearer.dns2, AF_INET);
-		blobmsg_close_array(&b, array);
-		if (mtu)
-			blobmsg_add_u32(&b, "mtu", mtu);
-		blobmsg_close_table(&b, table);
-	}
+	if (v4)
+		blob_add_bearer(&b, modem, MODEM_BEARER_IPV4, "ipv4");
+	if (v6)
+		blob_add_bearer(&b, modem, MODEM_BEARER_IPV6, "ipv6");
 
 	ubus_send_reply(ctx, req, b.head);
 	return UBUS_STATUS_OK;
@@ -622,6 +628,7 @@ static int modem_dump_state(struct ubus_context *ctx, struct ubus_object *obj, s
 			    const char *method, struct blob_attr *msg)
 {
 	struct modem *modem = container_of(obj, struct modem, ubus);
+	struct modem_bearer *v4, *v6, *dns;
 
 	blob_buf_init(&b, 0);
 	blobmsg_add_string(&b, "name", modem->name);
@@ -639,12 +646,21 @@ static int modem_dump_state(struct ubus_context *ctx, struct ubus_object *obj, s
 	/* session state */
 	BLOBMSG_ADD_STR_CHECK(&b, "config_apn", modem->config.apn);
 	blobmsg_add_u8(&b, "roaming", modem->config.roaming);
-	blob_add_addr(&b, "ipv4_addr", (struct sockaddr *)&modem->brearer.v4_addr);
-	blob_add_addr(&b, "ipv4_netmask", (struct sockaddr *)&modem->brearer.v4_netmask);
-	blob_add_addr(&b, "ipv4_gateway", (struct sockaddr *)&modem->brearer.v4_gateway);
-	blob_add_addr(&b, "ipv6", (struct sockaddr *)&modem->brearer.v6);
-	blob_add_addr(&b, "dns1", (struct sockaddr *)&modem->brearer.dns1);
-	blob_add_addr(&b, "dns2", (struct sockaddr *)&modem->brearer.dns2);
+	v4 = &modem->bearer[MODEM_BEARER_IPV4];
+	v6 = &modem->bearer[MODEM_BEARER_IPV6];
+	dns = v4->dns1.ss_family ? v4 : v6;
+	if (v4->addr.ss_family) {
+		struct sockaddr_in mask = {
+			.sin_family = AF_INET,
+			.sin_addr.s_addr = htonl(v4->prefix ? ~0U << (32 - v4->prefix) : 0),
+		};
+		blob_add_addr(&b, "ipv4_addr", (struct sockaddr *)&v4->addr);
+		blob_add_addr(&b, "ipv4_netmask", (struct sockaddr *)&mask);
+		blob_add_addr(&b, "ipv4_gateway", (struct sockaddr *)&v4->gateway);
+	}
+	blob_add_addr(&b, "ipv6", (struct sockaddr *)&v6->addr);
+	blob_add_addr(&b, "dns1", (struct sockaddr *)&dns->dns1);
+	blob_add_addr(&b, "dns2", (struct sockaddr *)&dns->dns2);
 	/* sim */
 	/* TODO: add human readable enum values */
 	blobmsg_add_u16(&b, "sim_state", modem->sim.state);

@@ -50,7 +50,7 @@ enum modem_fsm_event {
 	MODEM_EV_RX_SUBSCRIBED,
 	MODEM_EV_RX_SUBSCRIBE_FAILED,
 
-	MODEM_EV_RX_DISABLE_AUTOCONNECT_SUCCESS,
+	MODEM_EV_RX_STOPPED, /* stop network answered, data: bearer */
 
 	MODEM_EV_RX_FAILED,
 	MODEM_EV_RX_SUCCEED, /* a generic callback succeeded */
@@ -61,7 +61,8 @@ enum modem_fsm_event {
 	MODEM_EV_RX_SYNC_FAILED,
 	MODEM_EV_REQ_UP, /* the protocol handler wants a data session */
 	MODEM_EV_REQ_DOWN, /* ... and no longer */
-	MODEM_EV_RX_PACKET_DISCONNECTED, /* the session ended (indication) */
+	MODEM_EV_RX_PACKET_DISCONNECTED, /* a session ended (indication), data: bearer */
+	MODEM_EV_RX_STARTED, /* start network answered, data: bearer */
 	_MODEM_EV_MAX
 };
 
