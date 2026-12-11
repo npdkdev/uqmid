@@ -17,6 +17,9 @@ enum modem_fsm_state {
 	MODEM_ST_LIVE,
 	MODEM_ST_FAILED,
 	MODEM_ST_DESTROY,
+	/* new states go last: dump reports the state number */
+	MODEM_ST_GONE,
+	MODEM_ST_UNRESPONSIVE,
 };
 
 enum modem_fsm_event {
@@ -56,6 +59,10 @@ enum modem_fsm_event {
 	MODEM_EV_RX_FAILED,
 	MODEM_EV_RX_SUCCEED, /* a generic callback succeeded */
 	MODEM_EV_REQ_DESTROY,
+
+	MODEM_EV_REQ_GONE, /* the device node failed or went away */
+	MODEM_EV_REQ_RESYNC, /* requests time out: forget the clients, CTL sync */
+	MODEM_EV_RX_SYNC_FAILED,
 };
 
 

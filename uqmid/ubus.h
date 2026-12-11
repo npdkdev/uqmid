@@ -14,6 +14,8 @@
 #ifndef __UQMID_UBUS_H
 #define __UQMID_UBUS_H
 
+#include <stddef.h>
+
 struct modem;
 struct ubus_context;
 
@@ -22,6 +24,7 @@ int uqmid_ubus_init(const char *path);
 
 int uqmid_ubus_modem_add(struct modem *modem);
 void uqmid_ubus_modem_destroy(struct modem *modem);
-void uqmid_ubus_modem_notify_change(struct modem *modem, int event);
+void uqmid_ubus_modem_state_event(struct modem *modem, const char *previous);
+const char *uqmid_state_str(const char *fsm_name, char *buf, size_t len);
 
 #endif /* __UQMID_UBUS_H */

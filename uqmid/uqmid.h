@@ -109,7 +109,9 @@ struct qmi_dev {
 	void (*closing_cb)(struct qmi_dev *dev, void *data);
 	void *closing_cb_data;
 	/* called when a service had UQMID_MAX_TIMEOUTS timeouts in a row */
-	void (*timeout_cb)(struct qmi_dev *dev, struct qmi_service *service, void *data);
+	/* called when UQMID_MAX_TIMEOUTS requests of one service timed out in a
+	 * row; the service may already be gone, so only its number is given */
+	void (*timeout_cb)(struct qmi_dev *dev, int service, unsigned int timeouts, void *data);
 	void *timeout_cb_data;
 };
 
@@ -117,6 +119,8 @@ struct qmi_dev {
 extern bool uqmid_test_mode;
 
 struct qmi_dev *qmi_device_open(struct modem *modem, const char *path);
+void qmi_device_forget_services(struct qmi_dev *qmi, int ret);
+void qmi_device_free(struct qmi_dev *qmi);
 void qmi_device_close(struct qmi_dev *qmi, int timeout_ms);
 void qmi_device_service_closed(struct qmi_dev *qmi);
 

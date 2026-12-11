@@ -14,6 +14,8 @@
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
  */
+#include <ctype.h>
+#include <errno.h>
 #include "gsmtap_util.h"
 #include "osmocom/fsm.h"
 #include "qmi-enums-wds.h"
@@ -210,10 +212,42 @@ void uqmid_ubus_modem_destroy(struct modem *modem)
 	ubus_remove_object(ubus_ctx, &modem->ubus);
 }
 
-/** inform ubus subscribers of a state change of a modem */
-void uqmid_ubus_modem_notify_change(struct modem *modem, int event)
+/* "LIVE" -> "live": the state strings of docs/ubus-api.md */
+const char *uqmid_state_str(const char *fsm_name, char *buf, size_t len)
 {
-	/* TODO: */
+	size_t i;
+
+	for (i = 0; fsm_name[i] && i + 1 < len; i++)
+		buf[i] = tolower((unsigned char) fsm_name[i]);
+	buf[i] = '\0';
+
+	return buf;
+}
+
+static struct blob_buf ev;
+
+/** send the uqmid.modem.<name>.state event (docs/ubus-api.md, Events) */
+void uqmid_ubus_modem_state_event(struct modem *modem, const char *previous)
+{
+	char state[32], prev[32];
+	char *event;
+
+	if (!ubus_ctx || !modem->ubus.name)
+		return;
+
+	event = talloc_asprintf(modem, "%s.state", modem->ubus.name);
+	if (!event)
+		return;
+
+	/* own buffer: a state change can happen while a method builds its
+	 * reply in b */
+	blob_buf_init(&ev, 0);
+	blobmsg_add_string(&ev, "name", modem->name);
+	blobmsg_add_string(&ev, "state", uqmid_state_str(osmo_fsm_inst_state_name(modem->fi), state, sizeof(state)));
+	blobmsg_add_string(&ev, "previous", uqmid_state_str(previous, prev, sizeof(prev)));
+	blobmsg_add_string(&ev, "reason", modem->last_error ? modem->last_error : "");
+	ubus_send_event(ubus_ctx, event, ev.head);
+	talloc_free(event);
 }
 
 static void uqmid_ubus_reconnect_timer(struct uloop_timeout *timeout)
@@ -403,6 +437,10 @@ static int modem_networkstatus(struct ubus_context *ctx, struct ubus_object *obj
 	int ret;
 
 	ret = uqmid_modem_networkstatus(modem);
+	if (ret == -ENODEV)
+		return UBUS_STATUS_CONNECTION_FAILED;
+	if (ret == -ETIMEDOUT)
+		return UBUS_STATUS_TIMEOUT;
 	if (ret)
 		return UBUS_STATUS_UNKNOWN_ERROR;
 

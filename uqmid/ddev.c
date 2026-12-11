@@ -327,3 +327,34 @@ void qmi_device_close(struct qmi_dev *qmi, int timeout_ms)
 		uloop_timeout_set(&qmi->shutdown, timeout_ms);
 	}
 }
+
+/* Forget every client of the device except CTL, without releasing their
+ * client ids: after a CTL sync or with the device gone they are invalid
+ * anyway. Their requests fail with ret. */
+void qmi_device_forget_services(struct qmi_dev *qmi, int ret)
+{
+	struct qmi_service *service, *tmp;
+
+	list_for_each_entry_safe(service, tmp, &qmi->services, list) {
+		if (service == qmi->ctrl)
+			continue;
+		uqmi_service_drop(service, ret);
+	}
+}
+
+/* The device node went away (or must be given up): fail every request
+ * with QMI_ERROR_DEVICE_GONE, close the fd and free the device. The caller
+ * must already have stopped using qmi. */
+void qmi_device_free(struct qmi_dev *qmi)
+{
+	qmi->state = QMI_STOPPING;
+	uloop_timeout_cancel(&qmi->shutdown);
+
+	qmi_device_forget_services(qmi, QMI_ERROR_DEVICE_GONE);
+	if (qmi->ctrl)
+		uqmi_service_drop(qmi->ctrl, QMI_ERROR_DEVICE_GONE);
+
+	ustream_free(&qmi->sf.stream);
+	close(qmi->sf.fd.fd);
+	talloc_free(qmi);
+}

@@ -51,6 +51,10 @@ struct qmi_service *
 uqmi_service_find(struct qmi_dev *qmi, int service_id)
 {
 	struct qmi_service *service;
+
+	/* no device while the modem is gone */
+	if (!qmi)
+		return NULL;
 	list_for_each_entry(service, &qmi->services, list) {
 		if (service->service == service_id && !service->extra)
 			return service;
@@ -110,7 +114,7 @@ uqmi_service_find_or_init(struct qmi_dev *qmi, int service_id)
 {
 	struct qmi_service *service = uqmi_service_find(qmi, service_id);
 
-	if (service)
+	if (service || !qmi)
 		return service;
 
 	return uqmi_service_create(qmi, service_id);
@@ -204,13 +208,32 @@ uqmi_request_complete(struct qmi_request *req, struct qmi_msg *msg, int ret)
 }
 
 /* fail every queued request of a service, e.g. when it got no client id */
-static void
+void
 uqmi_service_fail_requests(struct qmi_service *service, int ret)
 {
-	struct qmi_request *req, *tmp;
+	struct qmi_request *req;
+	LIST_HEAD(failed);
 
-	list_for_each_entry_safe(req, tmp, &service->reqs, list)
+	/* Fail the requests queued now. A callback may queue new ones on this
+	 * service: those stay queued and get the next client id. */
+	list_splice_init(&service->reqs, &failed);
+	while (!list_empty(&failed)) {
+		req = list_first_entry(&failed, struct qmi_request, list);
 		uqmi_request_complete(req, NULL, ret);
+	}
+}
+
+/* Forget a service without releasing its client id: its requests fail
+ * with ret. Used when the client ids are gone anyway (CTL sync, device
+ * removed). */
+void
+uqmi_service_drop(struct qmi_service *service, int ret)
+{
+	/* the service goes away, so also fail what callbacks queue meanwhile */
+	while (!list_empty(&service->reqs))
+		uqmi_service_fail_requests(service, ret);
+	list_del(&service->list);
+	talloc_free(service);
 }
 
 static void
@@ -221,20 +244,24 @@ uqmi_request_timeout_cb(struct uloop_timeout *timer)
 	struct qmi_dev *qmi = service->qmi;
 	bool waiting_cid = !req->pending;
 
+	unsigned int timeouts = 0;
+	int service_id = service->service;
+
 	service_log(service, LOGL_ERROR, "Request %s timed out",
 		    waiting_cid ? "waiting for a client id" : "");
-	uqmi_request_complete(req, NULL, QMI_ERROR_TIMEOUT);
 
 	/* a request that never got sent says nothing about the modem: the
 	 * client id request on CTL times out and counts there */
-	if (waiting_cid)
-		return;
-
-	service->timeouts++;
-	if (service->timeouts >= UQMID_MAX_TIMEOUTS && qmi->timeout_cb) {
+	if (!waiting_cid && ++service->timeouts >= UQMID_MAX_TIMEOUTS) {
+		timeouts = service->timeouts;
 		service->timeouts = 0;
-		qmi->timeout_cb(qmi, service, qmi->timeout_cb_data);
 	}
+
+	/* the callback may free the service: do not touch it afterwards */
+	uqmi_request_complete(req, NULL, QMI_ERROR_TIMEOUT);
+
+	if (timeouts && qmi->timeout_cb)
+		qmi->timeout_cb(qmi, service_id, timeouts, qmi->timeout_cb_data);
 }
 
 void

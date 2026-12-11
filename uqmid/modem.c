@@ -21,6 +21,7 @@
 
 /* Used by uqmid to contain the modem state */
 
+#include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <stdlib.h>
@@ -76,26 +77,57 @@ uqmid_modem_find_by_name(const char *name)
 	return NULL;
 }
 
+/* The device fd failed (EOF, read or write error): the modem is gone until
+ * the node comes back. The state machine closes the device. */
 static void
 modem_error_cb(struct qmi_dev *dev, void *data)
 {
 	struct modem *modem = data;
 
-	osmo_fsm_inst_term(modem->fi, OSMO_FSM_TERM_ERROR, modem);
-	uqmid_ubus_modem_destroy(modem);
-	qmi_device_close(modem->qmi, 0);
-
-	list_del(&modem->list);
-	talloc_free(modem);
+	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_REQ_GONE, NULL);
 }
 
 static void
-modem_timeout_cb(struct qmi_dev *dev, struct qmi_service *service, void *data)
+modem_timeout_cb(struct qmi_dev *dev, int service, unsigned int timeouts, void *data)
 {
 	struct modem *modem = data;
 
-	modem_log(modem, LOGL_ERROR, "Service %d: %u requests in a row timed out", service->service,
-		  service->timeouts);
+	modem_log(modem, LOGL_ERROR, "Service %d: %u requests in a row timed out", service, timeouts);
+	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_REQ_RESYNC, NULL);
+}
+
+/* (Re)open the device node. Returns 0 on success. */
+int
+uqmid_modem_open(struct modem *modem)
+{
+	if (modem->qmi)
+		return 0;
+
+	modem->qmi = qmi_device_open(modem, modem->device);
+	if (!modem->qmi)
+		return -errno;
+
+	modem->qmi->error_cb = modem_error_cb;
+	modem->qmi->error_cb_data = modem;
+	modem->qmi->timeout_cb = modem_timeout_cb;
+	modem->qmi->timeout_cb_data = modem;
+
+	return 0;
+}
+
+/* Close the device node right away; every pending request fails with
+ * QMI_ERROR_DEVICE_GONE. */
+void
+uqmid_modem_close(struct modem *modem)
+{
+	struct qmi_dev *qmi = modem->qmi;
+
+	if (!qmi)
+		return;
+
+	/* callbacks run below must not use the device any more */
+	modem->qmi = NULL;
+	qmi_device_free(qmi);
 }
 
 /**
@@ -116,18 +148,12 @@ uqmid_modem_add(const char *name, const char *device, bool qmi_over_mbim)
 	modem = talloc_zero(NULL, struct modem);
 	modem->name = talloc_strdup(modem, name);
 	modem->device = talloc_strdup(modem, device);
-	modem->qmi = qmi_device_open(modem, device);
-	if (!modem->qmi)
+	if (uqmid_modem_open(modem))
 		goto err;
 
 	ret = uqmid_ubus_modem_add(modem);
 	if (ret)
 		goto err;
-
-	modem->qmi->error_cb = modem_error_cb;
-	modem->qmi->error_cb_data = modem;
-	modem->qmi->timeout_cb = modem_timeout_cb;
-	modem->qmi->timeout_cb_data = modem;
 	modem->sim.use_uim = true;
 	modem->wwan.skip_configuration = uqmid_test_mode;
 
@@ -173,6 +199,12 @@ uqmid_modem_remove(struct modem *modem)
 
 	if (modem->fi->proc.terminating)
 		return 0;
+
+	/* the device is gone: nothing to close */
+	if (!modem->qmi) {
+		modem_remove_cb(NULL, modem);
+		return 0;
+	}
 
 	/* TODO: move the assignment of closing_cb */
 	modem->qmi->closing_cb = modem_remove_cb;
@@ -256,10 +288,34 @@ out:
 	return;
 }
 
+/* 0 when requests can be sent to the modem now, otherwise the error to
+ * answer with: QMI_ERROR_DEVICE_GONE without a device node,
+ * QMI_ERROR_TIMEOUT while the modem does not answer (resync, unresponsive) */
+int uqmid_modem_reachable(struct modem *modem)
+{
+	if (!modem->qmi)
+		return QMI_ERROR_DEVICE_GONE;
+
+	switch (modem->fi->state) {
+	case MODEM_ST_RESYNC:
+	case MODEM_ST_UNRESPONSIVE:
+		return QMI_ERROR_TIMEOUT;
+	default:
+		return 0;
+	}
+}
+
 int
 uqmid_modem_get_opmode(struct modem *modem, uqmid_modem_get_opmode_cb cb, void *cb_data)
 {
 	struct qmi_service *dms = uqmi_service_find(modem->qmi, QMI_SERVICE_DMS);
+	int err = uqmid_modem_reachable(modem);
+
+	if (err) {
+		cb(cb_data, err, 0);
+		return err == QMI_ERROR_DEVICE_GONE ? -ENODEV : -ETIMEDOUT;
+	}
+
 	if (!dms) {
 		cb(cb_data, -ENOENT, 0);
 		modem_log(modem, LOGL_ERROR, "Ubus call requested, but dms not available.");
@@ -283,6 +339,11 @@ uqmid_modem_get_opmode(struct modem *modem, uqmid_modem_get_opmode_cb cb, void *
 int uqmid_modem_networkstatus(struct modem *modem)
 {
 	struct qmi_service *wds = uqmi_service_find(modem->qmi, QMI_SERVICE_WDS);
+	int err = uqmid_modem_reachable(modem);
+
+	if (err)
+		return err == QMI_ERROR_DEVICE_GONE ? -ENODEV : -ETIMEDOUT;
+
 	if (!wds) {
 		modem_log(modem, LOGL_ERROR, "Ubus call requested, but wds not available.");
 		return -1;
@@ -290,6 +351,15 @@ int uqmid_modem_networkstatus(struct modem *modem)
 
 	uqmi_service_send_simple(wds, qmi_set_wds_get_packet_service_status_request, wds_get_packet_status_cb, modem);
 	return 0;
+}
+
+/* the reason shown as last_error in status and in the state event; NULL
+ * clears it */
+void uqmid_modem_set_last_error(struct modem *modem, const char *error)
+{
+	TALLOC_FREE(modem->last_error);
+	if (error)
+		modem->last_error = talloc_strdup(modem, error);
 }
 
 void uqmid_modem_set_error(struct modem *modem, const char *error)
