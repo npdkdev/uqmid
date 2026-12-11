@@ -656,20 +656,49 @@ ubus listen uqmid.modem.wwan.state
 
 ## The `uqmi` client
 
-`uqmi` keeps its command line. It never opens the device:
+`uqmi` keeps its command line and its output. It is a small ubus client
+(`uqmi/uqmi.c`, `uqmi/client.c`) and never opens the device: the device
+code, the MBIM code and the command handlers are not in it.
 
+- Options are parsed as uqmi parsed them, with the same getopt table (built
+  from `uqmi/commands*.h`, so a new command in the table is a new client
+  option too). A getopt error prints getopt's message and the usage text on
+  stderr and exits 1, before anything else; so does a missing `-d`
+  (`No device given`). `--keep-client-id` and `--release-client-id` with an
+  unknown service print `Invalid service <name>` and exit 1, as before;
+  otherwise they are passed on and ignored by uqmid.
 - `-d <device>` names the modem: the client calls `uqmid list` and uses the
-  modem whose `device` matches (also through symlinks), or whose `name`
-  matches. No match: `Failed to open device` on stderr, exit code 2, as
-  before.
-- `-s`, `-t <ms>` keep their meaning; `-t` is passed as `timeout_ms`.
+  modem whose `device` is the same file (compared by name, then through
+  symlinks with `realpath()`, which opens nothing); if none, the modem whose
+  `name` is the argument. No match: `Failed to open device` on stderr,
+  exit code 2, as before.
+- `-s` prints single lines, as before.
+- `-t <ms>` is passed as `timeout_ms`, the time for the whole run as in
+  uqmi; values below 1 are sent as 1, above 120000 as 120000.
 - `-m` (MBIM) is ignored: the driver was chosen at `add_modem`.
-- everything else goes to the `uqmi` method; the client prints `output`
-  exactly as uqmi did, writes `stderr` to stderr and exits 0 if `ok`, else
-  -1 (255). With `usage` it prints `uqmi: <usage>` and the usage text on
-  stderr and exits 1.
-- uqmid not running: `Failed to connect to uqmid` on stderr, exit code 2.
-- the client waits at most `timeout_ms` plus 2 seconds for ubus.
+- Every other option goes to the `uqmi` method, as `--<long name>` and its
+  value, in the order given. Each entry of `output` is printed with
+  `blobmsg_format_json_indent()` as uqmi printed its result, so the text is
+  the same byte for byte. `stderr` is written to stderr first, then
+  `Request timed out` when the reply has `timed_out`, then the output.
+  Exit code 0 if `ok`, else -1 (255).
+- With `usage` in the reply (uqmid refused an option that the client took:
+  the two command tables differ) it prints `uqmi: <usage>` and the usage
+  text on stderr and exits 1.
+- uqmid not running, no ubusd, or no answer to `list` in time:
+  `Failed to connect to uqmid` on stderr, exit code 2.
+- The call itself fails: `NOT_FOUND` (the modem was removed) or
+  `CONNECTION_FAILED` with an `error` (its device is gone) give
+  `Failed to open device`, exit 2; `TIMEOUT` gives `Request timed out`,
+  exit -1; any other status prints the reply's `error` (or the ubus status
+  text), exit -1.
+- The client waits at most `timeout_ms` plus 2 seconds for ubus, `list`
+  included. Without `-t` it waits 10 seconds per command that sends a
+  request (30 seconds for `--network-scan`) plus 2 seconds. A run that
+  waits behind others in uqmid's queue can take longer than that; the
+  client then gives up with `Request timed out` and the run still happens.
+- The ubus socket is the default one; the environment variable
+  `UQMI_UBUS_SOCKET` names another (the tests use it).
 
 ## Service notes
 
