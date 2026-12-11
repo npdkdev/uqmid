@@ -56,7 +56,8 @@ uqmi_service_find(struct qmi_dev *qmi, int service_id)
 	if (!qmi)
 		return NULL;
 	list_for_each_entry(service, &qmi->services, list) {
-		if (service->service == service_id && !service->extra)
+		if (service->service == service_id && !service->extra &&
+		    !service->run_client)
 			return service;
 	}
 
@@ -118,7 +119,8 @@ uqmi_service_find_extra(struct qmi_dev *qmi, int service_id)
 	if (!qmi)
 		return NULL;
 	list_for_each_entry(service, &qmi->services, list) {
-		if (service->service == service_id && service->extra)
+		if (service->service == service_id && service->extra &&
+		    !service->run_client)
 			return service;
 	}
 

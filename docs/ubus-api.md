@@ -42,9 +42,16 @@ Every reply example below uses made-up values.
 - Clients: uqmid holds one client id per QMI service and uses it for its own
   state machines and for the per-command methods. For WDS it holds one more
   client per IP family that carries the data session; those are never used
-  by any method in this file. So `wds_set_ip_family`, `wds_bind_mux` or
-  `wds_reset` called over ubus act on the command client and cannot disturb
-  the data session.
+  by any method in this file, so no method can disturb the data session.
+- Client state: a few uqmi commands change the client they are sent on
+  (`--set-ip-family`, `--wds-bind-mux-data-port`, `--wds-reset`). uqmi sent
+  them on a client of its own that was released when uqmi exited. A run
+  (see "Runs") with such a command therefore gets a new client of that
+  service for all its steps of that service, released when the run ends;
+  the next call is back on uqmid's client with nothing changed. So
+  `uqmi --set-ip-family ipv6 --get-current-settings` gives the IPv6
+  settings, and a later `wds_get_current_settings` the IPv4 ones, as with
+  uqmi.
 
 ## Object `uqmid`
 
