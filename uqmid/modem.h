@@ -43,6 +43,30 @@ struct modem_config {
 	bool autoconnect;
 	/* 0: keep the MTU the modem reports */
 	uint32_t mtu;
+	/* NULL: the IPv6 session uses apn */
+	char *v6apn;
+	/* QmiWdsAuthentication, valid with auth_set */
+	bool auth_set;
+	uint8_t auth;
+	/* 3GPP profile index, 0: not configured (v6profile 0: profile) */
+	uint8_t profile;
+	uint8_t v6profile;
+	/* QmiNasRatModePreference mask, 0: leave the modem's modes */
+	uint16_t modes;
+	/* enum modem_plmn; mcc and mnc for MODEM_PLMN_MANUAL */
+	uint8_t plmn;
+	bool plmn_3digit_mnc;
+	uint16_t mcc;
+	uint16_t mnc;
+	/* seconds in NETSEARCH before FAILED, 0: no limit */
+	uint32_t timeout;
+};
+
+enum modem_plmn {
+	/* leave the network selection as it is */
+	MODEM_PLMN_KEEP,
+	MODEM_PLMN_AUTOMATIC,
+	MODEM_PLMN_MANUAL,
 };
 
 enum modem_bearer_family {
@@ -143,6 +167,8 @@ struct modem {
 	unsigned int backoff;
 	/* a reconnect timer runs in REGISTERED */
 	bool reconnect_pending;
+	/* CLOCK_MONOTONIC second NETSEARCH gives up at, with config.timeout */
+	time_t netsearch_deadline;
 
 	struct {
 		/*! sim_fsm instance */
