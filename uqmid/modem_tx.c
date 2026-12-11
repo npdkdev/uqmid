@@ -194,23 +194,6 @@ int tx_wds_start_network(struct modem *modem, struct qmi_service *wds, request_c
 	return uqmi_service_send_msg(wds, req);
 }
 
-int tx_nas_set_system_selection(struct modem *modem, struct qmi_service *nas, request_cb cb,
-				struct qmi_nas_set_system_selection_preference_request *sel_req)
-{
-	struct qmi_request *req = talloc_zero(nas, struct qmi_request);
-	struct qmi_msg *msg = talloc_zero_size(req, 1024);
-
-	if (qmi_set_nas_set_system_selection_preference_request(msg, sel_req)) {
-		talloc_free(req);
-		return 1;
-	}
-
-	req->msg = msg;
-	req->cb = cb;
-	req->cb_data = modem;
-	return uqmi_service_send_msg(nas, req);
-}
-
 int tx_wds_stop_network(struct modem *modem, struct qmi_service *wds, request_cb cb, uint32_t packet_data_handle,
 			bool *disable_autoconnect)
 {

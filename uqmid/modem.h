@@ -167,8 +167,8 @@ struct modem {
 	unsigned int backoff;
 	/* a reconnect timer runs in REGISTERED */
 	bool reconnect_pending;
-	/* CLOCK_MONOTONIC second NETSEARCH gives up at, with config.timeout */
-	time_t netsearch_deadline;
+	/* seconds NETSEARCH has polled while up asked, for config.timeout */
+	uint32_t netsearch_waited;
 
 	struct {
 		/*! sim_fsm instance */

@@ -805,6 +805,23 @@ static void poweron_opmode(struct modem *modem)
 	uqmi_service_send_simple(dms, qmi_set_dms_get_operating_mode_request, dms_get_operating_mode_cb, modem);
 }
 
+/* the set system selection request POWERON sends; one at a time */
+static struct qmi_nas_set_system_selection_preference_request poweron_sel;
+
+static int poweron_sel_encode(struct qmi_msg *msg)
+{
+	return qmi_set_nas_set_system_selection_preference_request(msg, &poweron_sel);
+}
+
+/* to NAS; false when no answer comes (not sent and no callback) */
+static bool poweron_send(struct modem *modem, int (*encoder)(struct qmi_msg *msg), request_cb cb)
+{
+	int ret = uqmi_service_send_simple(uqmi_service_find_or_init(modem->qmi, QMI_SERVICE_NAS), encoder, cb,
+					   modem);
+
+	return ret != -1 && ret != -EINVAL;
+}
+
 static void nas_set_plmn_cb(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg)
 {
 	struct modem *modem = req->cb_data;
@@ -813,7 +830,6 @@ static void nas_set_plmn_cb(struct qmi_service *service, struct qmi_request *req
 		return;
 	if (req->ret || !msg) {
 		/* qmi.sh gives up too (PLMN_FAILED) */
-		modem_log(modem, LOGL_ERROR, "Failed to set the PLMN: %d/%s", req->ret, uqmid_error_str(req->ret));
 		uqmid_modem_set_last_error(modem, "Unable to set PLMN");
 		osmo_fsm_inst_state_chg(modem->fi, MODEM_ST_FAILED, 0, 0);
 		return;
@@ -827,7 +843,6 @@ static void nas_get_plmn_cb(struct qmi_service *service, struct qmi_request *req
 	struct modem *modem = req->cb_data;
 	struct modem_config *cfg = &modem->config;
 	struct qmi_nas_get_system_selection_preference_response res = {};
-	struct qmi_nas_set_system_selection_preference_request sel = {};
 	bool manual = cfg->plmn == MODEM_PLMN_MANUAL;
 
 	if (modem->fi->state != MODEM_ST_POWERON)
@@ -842,34 +857,25 @@ static void nas_get_plmn_cb(struct qmi_service *service, struct qmi_request *req
 		return;
 	}
 
-	modem_log(modem, LOGL_INFO, "Setting the PLMN to %s", manual ? "manual" : "automatic");
-	sel.set.network_selection_preference = 1;
-	sel.data.network_selection_preference.mode = manual;
+	/* the modes are sent */
+	poweron_sel.set.mode_preference = 0;
+	poweron_sel.set.network_selection_preference = 1;
+	poweron_sel.data.network_selection_preference.mode = manual;
 	if (manual) {
-		sel.data.network_selection_preference.mcc = cfg->mcc;
-		sel.data.network_selection_preference.mnc = cfg->mnc;
+		poweron_sel.data.network_selection_preference.mcc = cfg->mcc;
+		poweron_sel.data.network_selection_preference.mnc = cfg->mnc;
 		if (cfg->plmn_3digit_mnc)
-			qmi_set(&sel, mnc_pcs_digit_include_status, true);
+			qmi_set(&poweron_sel, mnc_pcs_digit_include_status, true);
 	}
-	/* 1: not encoded, no answer comes */
-	if (tx_nas_set_system_selection(modem, service, nas_set_plmn_cb, &sel) == 1)
+	if (!poweron_send(modem, poweron_sel_encode, nas_set_plmn_cb))
 		poweron_opmode(modem);
 }
 
 static void poweron_plmn(struct modem *modem)
 {
-	struct qmi_service *nas = uqmi_service_find_or_init(modem->qmi, QMI_SERVICE_NAS);
-
-	int ret;
-
-	if (modem->config.plmn != MODEM_PLMN_KEEP) {
-		ret = uqmi_service_send_simple(nas, qmi_set_nas_get_system_selection_preference_request,
-					       nas_get_plmn_cb, modem);
-		/* these two end it without an answer */
-		if (ret != -1 && ret != -EINVAL)
-			return;
-	}
-	poweron_opmode(modem);
+	if (modem->config.plmn == MODEM_PLMN_KEEP ||
+	    !poweron_send(modem, qmi_set_nas_get_system_selection_preference_request, nas_get_plmn_cb))
+		poweron_opmode(modem);
 }
 
 static void nas_set_modes_cb(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg)
@@ -880,23 +886,18 @@ static void nas_set_modes_cb(struct qmi_service *service, struct qmi_request *re
 		return;
 	/* qmi.sh goes on too */
 	if (req->ret || !msg)
-		modem_log(modem, LOGL_ERROR, "Failed to set the network modes: %d/%s", req->ret,
-			  uqmid_error_str(req->ret));
+		modem_log(modem, LOGL_ERROR, "Unable to set network modes");
 	poweron_plmn(modem);
 }
 
 static void modem_st_poweron_onenter(struct osmo_fsm_inst *fi, uint32_t old_state)
 {
 	struct modem *modem = fi->priv;
-	struct qmi_nas_set_system_selection_preference_request sel = {};
 
-	if (modem->config.modes) {
-		qmi_set(&sel, mode_preference, modem->config.modes);
-		if (tx_nas_set_system_selection(modem, uqmi_service_find_or_init(modem->qmi, QMI_SERVICE_NAS),
-						nas_set_modes_cb, &sel) != 1)
-			return;
-	}
-	poweron_plmn(modem);
+	memset(&poweron_sel, 0, sizeof(poweron_sel));
+	qmi_set(&poweron_sel, mode_preference, modem->config.modes);
+	if (!modem->config.modes || !poweron_send(modem, poweron_sel_encode, nas_set_modes_cb))
+		poweron_plmn(modem);
 }
 static void modem_st_poweron(struct osmo_fsm_inst *fi, uint32_t event, void *data)
 {
@@ -982,32 +983,12 @@ static void nas_force_search_cb(struct qmi_service *service, struct qmi_request 
 	}
 }
 
-static time_t monotonic_s(void)
-{
-	struct timespec ts;
-
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ts.tv_sec;
-}
-
-/* the next serving system poll, not later than configure's timeout */
-static void netsearch_schedule(struct osmo_fsm_inst *fi)
-{
-	struct modem *modem = fi->priv;
-	time_t left = modem->netsearch_deadline - monotonic_s();
-
-	if (!modem->config.timeout || left > NAS_SERVICE_POLL_TIMEOUT_S)
-		left = NAS_SERVICE_POLL_TIMEOUT_S;
-	osmo_timer_schedule(&fi->timer, left > 0 ? left : 0, 0);
-}
-
 static void modem_st_netsearch_onenter(struct osmo_fsm_inst *fi, uint32_t old_state)
 {
 	struct modem *modem = fi->priv;
 	struct qmi_service *nas = uqmi_service_find(modem->qmi, QMI_SERVICE_NAS);
 
-	modem->netsearch_deadline = monotonic_s() + modem->config.timeout;
-	netsearch_schedule(fi);
+	modem->netsearch_waited = 0;
 	tx_nas_subscribe_nas_events(modem, nas, 1, subscribe_result_cb);
 }
 
@@ -1022,7 +1003,7 @@ static void modem_st_netsearch(struct osmo_fsm_inst *fi, uint32_t event, void *d
 		osmo_fsm_inst_state_chg(fi, MODEM_ST_REGISTERED, 0, 0);
 		break;
 	case MODEM_EV_RX_FAILED:
-		netsearch_schedule(fi);
+		osmo_timer_schedule(&fi->timer, 5, 0);
 		break;
 	case MODEM_EV_RX_SUBSCRIBED:
 	case MODEM_EV_RX_SUBSCRIBE_FAILED:
@@ -1527,9 +1508,10 @@ static int modem_fsm_timer_cb(struct osmo_fsm_inst *fi)
 					 modem);
 		break;
 	case MODEM_ST_NETSEARCH:
-		/* configure's timeout: as qmi.sh, only while up asks for a session */
-		if (modem->config.timeout && modem->want_up && monotonic_s() >= modem->netsearch_deadline) {
-			modem_log(modem, LOGL_ERROR, "Not registered after %u seconds", modem->config.timeout);
+		/* configure's timeout, counted at each poll while up asks for a
+		 * session, as qmi.sh counts from ifup */
+		modem->netsearch_waited = modem->want_up ? modem->netsearch_waited + NAS_SERVICE_POLL_TIMEOUT_S : 0;
+		if (modem->config.timeout && modem->netsearch_waited >= modem->config.timeout) {
 			uqmid_modem_set_last_error(modem, "Network registration failed");
 			osmo_fsm_inst_state_chg(fi, MODEM_ST_FAILED, 0, 0);
 			break;
@@ -1540,7 +1522,7 @@ static int modem_fsm_timer_cb(struct osmo_fsm_inst *fi)
 			return 1;
 		}
 		uqmi_service_send_simple(service, qmi_set_nas_get_serving_system_request, get_serving_system_cb, modem);
-		netsearch_schedule(fi);
+		osmo_timer_schedule(&fi->timer, NAS_SERVICE_POLL_TIMEOUT_S, 0);
 		break;
 	case MODEM_ST_REGISTERED:
 		/* the reconnect wait is over */
