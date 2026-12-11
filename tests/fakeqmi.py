@@ -53,7 +53,16 @@ per line, e.g. {"cmd": "vanish"}; every command gets one JSON line back.
   {"cmd": "refuse_family", "family": 6} start network fails with CALL_FAILED
                                         for clients set to that family
                                         (null: refuse none)
+  {"cmd": "fake", "service": 26, ...}   passed to the service module (below)
   {"cmd": "quit"}
+
+Service modules: every tests/fake/<service>.py (not starting with "_") is
+loaded at start. It defines SERVICE (the QMI service number),
+init(dev) (keeps its state on dev), handle(dev, client, message, req, ok,
+fail) and optionally control(dev, req). handle() is asked before the
+fixtures; it returns True when it answered with ok(tlvs) or fail(error,
+tlvs) (tlvs: [[type, hex]]; req: {type: bytes}). One module per service,
+so that the services can be worked on apart (docs/phase2-parallel.md).
 
 Built-in answers keep the state that changes, for requests no fixture
 answers: DMS get/set operating mode (starts in low power), WDS set client
@@ -65,6 +74,7 @@ Only the Python standard library is used.
 """
 
 import argparse
+import importlib.util
 import json
 import os
 import pty
@@ -233,6 +243,22 @@ class Fixtures:
         return True
 
 
+def load_services():
+    """The service modules in tests/fake/, by service number."""
+    out = {}
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake")
+    if not os.path.isdir(path):
+        return out
+    for name in sorted(os.listdir(path)):
+        if not name.endswith(".py") or name.startswith("_"):
+            continue
+        spec = importlib.util.spec_from_file_location("fake_" + name[:-3], os.path.join(path, name))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        out[mod.SERVICE] = mod
+    return out
+
+
 class FakeDevice:
     def __init__(self, path, fixtures, logfile=None, verbose=False):
         self.path = path
@@ -263,6 +289,9 @@ class FakeDevice:
         self.refused_family = None
         self.sim = None      # set by sim_lock or sim_card
         self.sim_listeners = set()  # UIM clients registered for card status
+        self.services = load_services()
+        for mod in self.services.values():
+            mod.init(self)
         self.appear()
 
     # --- device node -----------------------------------------------------
@@ -470,6 +499,13 @@ class FakeDevice:
             return
         if service == SVC_UIM and self.sim and self.builtin_sim(client, tid, message, tlvs):
             return
+        mod = self.services.get(service)
+        if mod:
+            req = {t: bytes.fromhex(v) for t, v in tlvs}
+            ok = lambda out=(): self.reply(service, client, tid, message, 0, 0, list(out))
+            fail = lambda err, out=(): self.reply(service, client, tid, message, 1, err, list(out))
+            if mod.handle(self, client, message, req, ok, fail):
+                return
         family = self.families.get(client, 4) if service == SVC_WDS else None
         fixture = self.fixtures.lookup(service, message, tlvs, family)
         if fixture is None:
@@ -691,6 +727,11 @@ class FakeDevice:
             self.refused_family = req.get("family")
         elif cmd == "cids":
             return {"cids": {str(k): v for k, v in self.cids.items()}}
+        elif cmd == "fake":
+            mod = self.services.get(to_int(req.get("service", -1)))
+            if not mod or not hasattr(mod, "control"):
+                return {"error": "no service module for %r" % req.get("service")}
+            return mod.control(self, req)
         elif cmd == "quit":
             return {"quit": True}
         else:
