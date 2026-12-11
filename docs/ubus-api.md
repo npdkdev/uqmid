@@ -192,10 +192,12 @@ How `up` uses them, in this order (as `qmi.sh` does with uqmi):
    "MNC includes PCS digit" TLV, which uqmi does not. A refusal puts the
    modem in `failed` with `last_error` `"Unable to set PLMN"` (`qmi.sh`:
    `PLMN_FAILED`).
-4. Registration (state `netsearch`): with a `timeout`, a modem that is not
-   registered that many seconds after entering `netsearch`, while `up` asks
-   for a session, goes `failed` with `last_error` `"Network registration
-   failed"` (`qmi.sh`: `NETWORK_REGISTRATION_FAILED`). `qmi.sh` waits 10
+4. Registration (state `netsearch`): with a `timeout`, a modem that is
+   still not registered after searching that many seconds while `up` asks
+   for a session (counted from `up`, as `qmi.sh` counts from `ifup`, in the
+   5-second steps of the registration check) goes `failed` with
+   `last_error` `"Network registration failed"` (`qmi.sh`:
+   `NETWORK_REGISTRATION_FAILED`). `qmi.sh` waits 10
    seconds when the option is empty; the protocol handler passes that
    default, the daemon's default is no limit.
 5. Start network, per family: the family's profile (configured, or the one
