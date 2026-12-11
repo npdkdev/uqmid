@@ -88,6 +88,9 @@ struct qmi_dev {
 	void *closing_cb_data;
 };
 
+/* set by --test-mode: no sysfs or netdev configuration */
+extern bool uqmid_test_mode;
+
 struct qmi_dev *qmi_device_open(struct modem *modem, const char *path);
 void qmi_device_close(struct qmi_dev *qmi, int timeout_ms);
 void qmi_device_service_closed(struct qmi_dev *qmi);

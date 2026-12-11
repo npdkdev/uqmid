@@ -118,6 +118,7 @@ uqmid_modem_add(const char *name, const char *device, bool qmi_over_mbim)
 	modem->qmi->error_cb = modem_error_cb;
 	modem->qmi->error_cb_data = modem;
 	modem->sim.use_uim = true;
+	modem->wwan.skip_configuration = uqmid_test_mode;
 
 	modem->fi = modem_fsm_alloc(modem);
 	modem->sim.fi = sim_fsm_alloc(modem);
