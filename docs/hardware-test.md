@@ -43,3 +43,26 @@ Setup: install the uqmid package, `ubus call uqmid add_modem '{"name":
     END {print s}'`) stays under 300 KB and does not grow.
 
 Later phases add mode change, band change and the uqmi parity commands.
+
+## Phase 2: uqmi commands over ubus
+
+Run each with the modem added and idle (`up` not needed), and compare with
+what upstream uqmi printed for the same command before uqmid was installed
+(or on another router).
+
+1. **Versions**: `ubus call uqmid.modem.<name> ctl_version` lists the same
+   services and versions as `uqmi -s -d /dev/cdc-wdm0 --get-versions` did.
+2. **WDA data format**: `ubus call uqmid.modem.<name> wda_get_data_format`.
+   Note the reply. Then, with the interface down,
+   `wda_set_data_format '{"value": "raw-ip"}'` and get again: the
+   `link-layer-protocol` is `raw-ip`. Modems without WDA answer
+   `Not supported`; note which.
+3. **WDA aggregation**: only on a modem that supports QMAP:
+   `wda_set_data_format '{"value": "raw-ip", "ul_aggregation_protocol":
+   "qmap", "dl_aggregation_protocol": "qmap", "dl_datagram_max_count":
+   "32", "dl_datagram_max_size": "31744"}'` and get. Note what the modem
+   accepted; it may lower the sizes. Set it back to what step 2 showed.
+4. **One at a time**: run `ubus call uqmid.modem.<name> nas_get_signal_info`
+   in a loop from two shells for a minute. No error other than `Too many
+   requests` (only with many shells), no `Request timed out`.
+

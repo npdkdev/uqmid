@@ -144,22 +144,82 @@ Lifecycle hardening from section 6 of the plan, with tests in
 | logging.h | stderr, passed to syslog by procd |
 | uqmid.proto.sh (4 TODOs) | phase 3, when the protocol handler is rewritten |
 
-## Phase 2: next, split for parallel work
+## Phase 2: in progress, split for parallel work
 
 uqmi parity over ubus: one `<service>_<command>` method per uqmi command
-with the same JSON as `uqmi -s`, plus the `uqmi` batch method, with golden
-tests against upstream uqmi on the fake device. The work is split by
-service so several sessions can work at once:
+with the same JSON as `uqmi -s`, plus the `uqmi` method for whole command
+lines, with golden tests against upstream uqmi on the fake device. The work
+is split by service so several sessions can work at once (the owner asked
+for this on 2026-12-11):
 
 - `phase2-base`: the shared command engine, the golden test harness, the
-  fixture layout and the method pattern, with CTL and WDA done as the worked
-  example. Kept by the main thread, which also merges the service branches.
+  fixture layout and the method pattern, with CTL and WDA done as the
+  worked example. Kept by the main thread, which also merges the service
+  branches.
 - `phase2-dms`, `phase2-nas`, `phase2-uim`, `phase2-wds`, `phase2-wms`: one
   branch each, from `phase2-base`.
 
-The rules for those branches (how methods are added, one section of
-`docs/ubus-api.md` per service, test command) are in
-`docs/phase2-parallel.md` on `phase2-base`.
+The rules for those branches (which files each may touch, one subsection of
+`docs/ubus-api.md` per service, test command, how to add a golden test) are
+in `docs/phase2-parallel.md`.
+
+### Done on phase2-base
+
+| part | where |
+|---|---|
+| command engine: runs uqmi's own handlers inside uqmid, one run at a time, queue of 32, per-run timeout, state reset | `uqmid/cmd.c`, `uqmid/cmd_table.c`, `uqmid/cmd_table.h` |
+| every uqmi command as a method (91 methods) and the `uqmi` method | `uqmid/cmd.c`, `uqmid/ubus.c` |
+| uqmi's runner moved out of `commands.c` so uqmid can link the handlers | `uqmi/run.c` |
+| handler statics tagged `UQMI_CMD_STATE`, checked by a test | `uqmi/commands*.c`, `tests/test_cmd_state.py` |
+| golden harness | `tests/golden.py` |
+| fake device service modules | `tests/fake/`, `tests/fakeqmi.py` |
+| ctl and wda golden tests, engine tests | `tests/test_golden_ctl.py`, `tests/test_golden_wda.py`, `tests/test_cmd_engine.py` |
+
+### Decisions
+
+- **uqmi's handlers are reused, not rewritten.** uqmid links
+  `uqmi/commands.c` (which includes every `commands-*.c`) and calls each
+  command's prepare and callback functions, so the JSON is uqmi's by
+  construction. The golden tests check it anyway. uqmid's own `struct
+  qmi_dev` and `struct qmi_request` clash with uqmi's, so the uqmi side is
+  compiled in its own files and talks to the engine through
+  `uqmid/cmd_table.h`, which has no types of either side.
+- **One run at a time, for all modems.** The handlers keep option values in
+  statics. Running them one after the other and restoring the statics
+  before each run (a copy of the `uqmi_cmd_state` section) gives every call
+  a fresh start, like a new uqmi process. Runs are short (one or a few QMI
+  requests), so the queue costs little; it is capped at 32 waiting runs.
+- **Handler output on stderr** is captured (`uqmid/cmd_compat.h` maps
+  `fprintf` in the handlers) and returned as `stderr` in the `uqmi` reply.
+- **getopt errors** come back as `usage` with no output; the client prints
+  them and the usage text and exits 1 as uqmi did. Texts:
+  `unrecognized option '<arg>'`, `option '<arg>' requires an argument`.
+- **Fake device service modules** (`tests/fake/<svc>.py`): behaviour with
+  state lives in one file per service, so the service branches never edit
+  `fakeqmi.py`. The WDA answer moved out of `default-modem.json` into
+  `tests/fake/wda.py`; the phase 1 tests pass with it.
+- **Upstream bug fixed: `--wda-set-data-format <unknown>`** sent an
+  uninitialized link layer protocol. It is now initialized to "unknown", so
+  uqmi's own check refuses it with its own text. Not golden-tested, because
+  the reference's behaviour is undefined.
+
+### Size and memory after the engine
+
+| check | phase 1 | phase2-base |
+|---|---|---|
+| stripped uqmid, native | 130752 bytes | 257064 bytes (budget 307200) |
+| anon memory, idle, one modem | 196 KB without libc | 252 KB without libc (budget 300 KB) |
+
+All uqmi handlers and the qmigen parsers they use are now linked in. Of the
+56 KB more memory, about 25 KB is heap (the signature blob libubus builds
+for an object type with 100 methods, about 11 KB; the method and policy
+tables, about 11 KB; the state copy, 3 KB) and the rest relocated tables of
+the handlers. The headroom left for phases 4 and 5 is small (about 48 KB of
+memory, 49 KB of binary on x86_64). To check on the SDK builds and, if it
+gets tight, to reduce: build the policy tables at compile time, release
+libubus's buffer after the object is added, keep the method tables `const`.
+Measured on the build host; the router numbers come from
+`docs/hardware-test.md` (case 12).
 
 ## What phases 3 to 6 need
 
