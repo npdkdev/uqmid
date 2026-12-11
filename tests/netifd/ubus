@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Test stand-in for the ubus command: logs every call to $NETIFD_LOG, answers
+# the calls meant for netifd itself, and passes the rest to the real ubus
+# on the test's ubusd ($UBUS_REAL, $UBUS_SOCKET).
+(IFS='	'; printf '%s\n' "ubus	$*" >> "$NETIFD_LOG")
+case "$1 $2" in
+"call network"|"call network.interface"*)
+	exit 0
+	;;
+esac
+exec "$UBUS_REAL" -s "$UBUS_SOCKET" "$@"

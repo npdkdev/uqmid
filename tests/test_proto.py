@@ -1,0 +1,629 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Phase 3: the netifd protocol handlers proto uqmid and the qmi.sh hand-over.
+
+The handlers run under busybox sh (bash when busybox is missing) with
+tests/netifd/ standing in for netifd: netifd-proto.sh records what the
+handler hands to netifd, and the ubus and uqmi commands record their
+calls. ubus calls to uqmid go to the real uqmid on the fake device. Old
+"proto qmi" configs are run through qmi.sh, which must never run uqmi.
+
+Tested against the fake device only; the router cases are in
+docs/hardware-test.md ("Phase 3: phase3-proto").
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import time
+import unittest
+
+from harness import DEPS, REPO, EnvTestCase, find_tool, missing, wait_for
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_MODEM = os.path.join(HERE, "fixtures", "default-modem.json")
+SHIM = os.path.join(HERE, "netifd")
+
+# the options of OpenWrt 24.10's qmi.sh, in its order, with their types
+QMI_OPTIONS = [
+    ["device", "string"], ["apn", "string"], ["v6apn", "string"],
+    ["auth", "string"], ["username", "string"], ["password", "string"],
+    ["pincode", "string"], ["delay", "int"], ["modes", "string"],
+    ["pdptype", "string"], ["profile", "int"], ["v6profile", "int"],
+    ["dhcp", "boolean"], ["dhcpv6", "boolean"], ["sourcefilter", "boolean"],
+    ["delegate", "boolean"], ["autoconnect", "boolean"], ["plmn", "int"],
+    ["timeout", "int"], ["mtu", "int"], ["defaultroute", "boolean"],
+    ["peerdns", "boolean"], ["renew", "boolean"], ["metric", "int"],
+]
+
+# what configure gets from a config that sets nothing but the device
+CONFIGURE_DEFAULTS = {
+    "apn": "", "v6apn": "", "auth": "", "username": "", "password": "",
+    "pin": "", "puk": "", "pdptype": "ipv4", "profile": "", "v6profile": "",
+    "modes": "", "plmn": "", "timeout": 10, "roaming": True, "autoconnect": True,
+}
+
+
+def shell():
+    """busybox sh, as on OpenWrt; bash also runs jshn.sh (dash does not)."""
+    for cmd in (["busybox", "sh"], ["bash", "--posix"]):
+        if shutil.which(cmd[0]):
+            return cmd
+    missing("busybox or bash")
+
+
+def jshn_env():
+    """What jshn needs: its library path and its shell functions."""
+    lib = os.path.join(DEPS, "lib")
+    paths = [lib] + [p for p in os.environ.get("LD_LIBRARY_PATH", "").split(os.pathsep) if p]
+    return {"JSHN_SH": jshn_sh(), "LD_LIBRARY_PATH": os.pathsep.join(paths)}
+
+
+def jshn_sh():
+    for p in (os.path.join(DEPS, "share", "libubox", "jshn.sh"),
+              "/usr/share/libubox/jshn.sh"):
+        if os.path.exists(p):
+            return p
+    missing("jshn.sh")
+
+
+class Proto(EnvTestCase):
+    """One fake modem, uqmid, and the handlers installed in a test root."""
+
+    def setUp(self):
+        super().setUp()
+        self.dev = self.env.fake_device(fixtures=[DEFAULT_MODEM])
+        self.start_uqmid()
+        w = self.env.workdir
+        self.proto_dir = os.path.join(w, "lib", "netifd", "proto")
+        os.makedirs(self.proto_dir)
+        shutil.copy(os.path.join(SHIM, "netifd-proto.sh"), os.path.join(w, "lib", "netifd"))
+        shutil.copy(os.path.join(REPO, "uqmid", "uqmid.proto.sh"),
+                    os.path.join(self.proto_dir, "uqmid.sh"))
+        shutil.copy(os.path.join(REPO, "uqmid", "qmi.proto.sh"),
+                    os.path.join(self.proto_dir, "qmi.sh"))
+        self.bin = os.path.join(w, "bin")
+        os.makedirs(self.bin)
+        for tool in ("ubus", "uqmi"):
+            shutil.copy(os.path.join(SHIM, tool), self.bin)
+        self.sysfs = os.path.join(w, "sys")
+        self.add_netdev(self.dev.path, "wwan0")
+        self.netifd_log = os.path.join(w, "netifd.log")
+        open(self.netifd_log, "w").close()
+        self.shell = shell()
+        self.env_vars = dict(
+            os.environ,
+            PATH=os.pathsep.join([self.bin, os.path.dirname(find_tool("jshn")),
+                                  os.environ.get("PATH", "/usr/bin:/bin")]),
+            NETIFD_LOG=self.netifd_log,
+            UBUS_REAL=self.env.ubus_bin, UBUS_SOCKET=self.env.sock,
+            UQMID_SYSFS=self.sysfs)
+        self.env_vars.update(jshn_env())
+
+    def start_uqmid(self):
+        self.env.start_uqmid()
+
+    def add_netdev(self, device, ifname):
+        devname = os.path.basename(os.path.realpath(device))
+        os.makedirs(os.path.join(self.sysfs, "class", "usbmisc", devname,
+                                 "device", "net", ifname))
+
+    def run_proto(self, proto, cmd, config, interface="wan", timeout=120):
+        """Runs the handler as netifd does: ./<proto>.sh <proto> <cmd> ..."""
+        args = self.shell + ["./%s.sh" % proto, proto, cmd]
+        if cmd != "dump":
+            args += [interface, json.dumps(config), ""]
+        start = time.monotonic()
+        r = subprocess.run(args, cwd=self.proto_dir, env=self.env_vars,
+                           capture_output=True, text=True, timeout=timeout)
+        self.elapsed = time.monotonic() - start
+        self.output = r.stdout + r.stderr
+        return r.returncode
+
+    def setup_ok(self, config, proto="qmi", interface="wan"):
+        rc = self.run_proto(proto, "setup", config, interface)
+        self.assertEqual(rc, 0, self.output + "\n" + self.env.uqmid_output()[-3000:])
+        self.assertEqual(self.errors(), [])
+
+    def config(self, **options):
+        c = {"device": self.dev.path}
+        c.update(options)
+        return c
+
+    # what the handler did, from the log
+    def calls(self, name=None):
+        found = []
+        with open(self.netifd_log) as f:
+            for line in f:
+                fields = line.rstrip("\n").split("\t")
+                if name is None or fields[0] == name:
+                    found.append(fields[1:])
+        return found
+
+    def ubus_calls(self, obj=None, method=None):
+        """[(object, method, args as dict or None)] of ubus call."""
+        found = []
+        for c in self.calls("ubus"):
+            if c[0] != "call":
+                continue
+            o, m = c[1], c[2]
+            a = json.loads(c[3]) if len(c) > 3 and c[3] else None
+            if (obj is None or o == obj) and (method is None or m == method):
+                found.append((o, m, a))
+        return found
+
+    def configure_args(self, modem="wan"):
+        found = self.ubus_calls("uqmid.modem." + modem, "configure")
+        self.assertEqual(len(found), 1)
+        return found[0][2]
+
+    def updates(self):
+        """The netifd updates: [{"ifname", "link-up", "data", "calls": [[name, args..]]}]."""
+        found = []
+        cur = []
+        with open(self.netifd_log) as f:
+            for line in f:
+                fields = line.rstrip("\n").split("\t")
+                if fields[0] == "proto_init_update":
+                    cur = []
+                elif fields[0] == "proto_send_update":
+                    u = json.loads(fields[2])
+                    u["calls"] = cur
+                    found.append(u)
+                    cur = []
+                elif fields[0].startswith("proto_add_"):
+                    cur.append(fields)
+        return found
+
+    def dynamic(self):
+        return [a for _, _, a in self.ubus_calls("network", "add_dynamic")]
+
+    def errors(self):
+        return [c[1:] for c in self.calls("proto_notify_error")]
+
+    def blocked(self):
+        return len(self.calls("proto_block_restart")) > 0
+
+    def status(self, modem="wan"):
+        rc, st = self.env.ubus("uqmid.modem." + modem, "status")
+        self.assertEqual(rc, 0)
+        return st
+
+    def check_no_uqmi(self):
+        self.assertEqual(self.calls("uqmi"), [], "uqmi was run")
+
+
+class Dump(Proto):
+    def dump(self, proto):
+        self.assertEqual(self.run_proto(proto, "dump", None), 0, self.output)
+        return json.loads(self.output)
+
+    def test_qmi_has_the_options_of_qmi_sh(self):
+        d = self.dump("qmi")
+        self.assertEqual(d["name"], "qmi")
+        self.assertEqual(d["config"], QMI_OPTIONS)
+        self.assertTrue(d["available"])
+        self.assertTrue(d["no-device"])
+
+    def test_uqmid_has_them_and_more(self):
+        d = self.dump("uqmid")
+        self.assertEqual(d["name"], "uqmid")
+        self.assertEqual(d["config"], QMI_OPTIONS + [["puk", "string"], ["roaming", "boolean"]])
+
+
+class QmiConfigs(Proto):
+    """Old proto qmi configs come up through uqmid."""
+
+    def tearDown(self):
+        self.check_no_uqmi()
+
+    def test_ipv4_dhcp_default(self):
+        self.setup_ok(self.config(apn="internet.example"))
+        calls = self.ubus_calls()
+        self.assertEqual([(o, m) for o, m, _ in calls], [
+            ("uqmid", "list"), ("uqmid", "add_modem"),
+            ("uqmid.modem.wan", "dump"), ("uqmid.modem.wan", "configure"),
+            ("uqmid.modem.wan", "up")] + [("uqmid.modem.wan", "status")] * (len(calls) - 6)
+            + [("network", "add_dynamic")])
+        self.assertEqual(calls[1][2], {"name": "wan", "device": self.dev.path})
+        want = dict(CONFIGURE_DEFAULTS, apn="internet.example")
+        self.assertEqual(self.configure_args(), want)
+        self.assertEqual(self.status()["state"], "live")
+        self.assertTrue(self.dev.cmd(cmd="modem")["sessions"])
+        ups = self.updates()
+        self.assertEqual(len(ups), 1)
+        self.assertEqual(ups[0]["ifname"], "wwan0")
+        self.assertTrue(ups[0]["link-up"])
+        self.assertEqual(ups[0]["data"], {"modem": "wan"})
+        # metric 0 unless set, as qmi.sh
+        self.assertEqual(self.dynamic(), [{"name": "wan_4", "ifname": "@wan", "proto": "dhcp",
+                                           "metric": 0}])
+
+    def test_ipv4_static(self):
+        self.setup_ok(self.config(apn="internet.example", dhcp="0"))
+        v4 = self.status()["ipv4"]
+        ups = self.updates()
+        self.assertEqual(len(ups), 2)
+        self.assertEqual(ups[1]["calls"], [
+            ["proto_add_ipv4_address", v4["address"], str(v4["prefix"])],
+            ["proto_add_ipv4_route", v4["gateway"], "32"],
+            ["proto_add_ipv4_route", "0.0.0.0", "0", v4["gateway"]],
+        ] + [["proto_add_dns_server", d] for d in v4["dns"]])
+        self.assertEqual(self.dynamic(), [])
+
+    def test_ipv4_static_no_defaultroute_no_peerdns(self):
+        self.setup_ok(self.config(dhcp="0", defaultroute="0", peerdns="0"))
+        v4 = self.status()["ipv4"]
+        self.assertEqual(self.updates()[1]["calls"], [
+            ["proto_add_ipv4_address", v4["address"], str(v4["prefix"])],
+            ["proto_add_ipv4_route", v4["gateway"], "32"]])
+
+    def test_ipv6_static_default(self):
+        self.setup_ok(self.config(apn="internet.example", pdptype="ipv6"))
+        self.assertEqual(self.configure_args()["pdptype"], "ipv6")
+        st = self.status()
+        self.assertNotIn("ipv4", st)
+        v6 = st["ipv6"]
+        net = "%s/%s" % (v6["address"], v6["prefix"])
+        ups = self.updates()
+        self.assertEqual(len(ups), 2)
+        self.assertEqual(ups[1]["calls"], [
+            ["proto_add_ipv6_address", v6["address"], "128"],
+            ["proto_add_ipv6_prefix", net],
+            ["proto_add_ipv6_route", v6["gateway"], "128"],
+            ["proto_add_ipv6_route", "::0", "0", v6["gateway"], "", "", net],
+        ] + [["proto_add_dns_server", d] for d in v6["dns"]])
+        self.assertEqual(self.dynamic(), [])
+
+    def test_ipv4v6_dhcp_both(self):
+        self.setup_ok(self.config(apn="internet.example", pdptype="IPv4v6", dhcpv6="1",
+                                  ip4table="10", ip6table="11", metric="5",
+                                  delegate="0", sourcefilter="0"))
+        self.assertEqual(self.configure_args()["pdptype"], "ipv4v6")
+        st = self.status()
+        self.assertIn("ipv4", st)
+        self.assertIn("ipv6", st)
+        self.assertEqual(self.dynamic(), [
+            {"name": "wan_6", "ifname": "@wan", "iface_464xlat": "0", "proto": "dhcpv6",
+             "ip6table": "11", "metric": 5, "extendprefix": "1", "delegate": False,
+             "sourcefilter": False},
+            {"name": "wan_4", "ifname": "@wan", "proto": "dhcp", "ip4table": "10", "metric": 5},
+        ])
+
+    def test_ipv4v6_static(self):
+        self.setup_ok(self.config(pdptype="ipv4v6", dhcp="0"))
+        st = self.status()
+        ups = self.updates()
+        self.assertEqual(len(ups), 3)
+        self.assertEqual(ups[1]["calls"][0], ["proto_add_ipv6_address", st["ipv6"]["address"], "128"])
+        self.assertEqual(ups[2]["calls"][0],
+                         ["proto_add_ipv4_address", st["ipv4"]["address"], str(st["ipv4"]["prefix"])])
+
+    def test_ipv4v6_one_family_refused(self):
+        # uqmid goes live with the family that started; so does the handler
+        self.dev.cmd(cmd="refuse_family", family=6)
+        self.setup_ok(self.config(pdptype="ipv4v6", dhcp="0"))
+        st = self.status()
+        self.assertIn("ipv4", st)
+        self.assertNotIn("ipv6", st)
+        self.assertEqual(len(self.updates()), 2)
+
+    def test_every_option(self):
+        self.setup_ok(self.config(
+            apn="internet.example", v6apn="v6.example", auth="chap",
+            username="user", password="pass", pincode="", modes="lte,umts",
+            pdptype="ipv4v6", profile="2", v6profile="3", autoconnect="0",
+            plmn="00101", timeout="15", mtu="1430"))
+        self.assertEqual(self.configure_args(), dict(
+            CONFIGURE_DEFAULTS, apn="internet.example", v6apn="v6.example",
+            auth="chap", username="user", password="pass", modes="lte,umts",
+            pdptype="ipv4v6", profile="2", v6profile="3", autoconnect=False,
+            plmn="00101", timeout=15, mtu=1430))
+
+    def test_plmn_0_is_automatic(self):
+        self.setup_ok(self.config(plmn="0", timeout="0"))
+        args = self.configure_args()
+        self.assertEqual(args["plmn"], "")
+        self.assertEqual(args["timeout"], 0)
+
+    def test_values_are_passed_as_they_are(self):
+        odd = "a'b\"c\\d $x `e` {f}"
+        self.setup_ok(self.config(apn=odd, password=odd))
+        args = self.configure_args()
+        self.assertEqual(args["apn"], odd)
+        self.assertEqual(args["password"], odd)
+
+    def test_removed_option_is_cleared(self):
+        self.setup_ok(self.config(apn="internet.example", username="user"))
+        self.assertEqual(self.run_proto("qmi", "teardown", self.config()), 0, self.output)
+        open(self.netifd_log, "w").close()
+        self.setup_ok(self.config(apn="internet.example"))
+        args = self.configure_args()
+        self.assertEqual(args["username"], "")
+        rc, dump = self.env.ubus("uqmid.modem.wan", "dump")
+        self.assertEqual(dump["config_apn"], "internet.example")
+
+    def test_through_wwan_sh(self):
+        # wwan.sh sources qmi.sh with INCLUDE_ONLY, sets ctl_device to the
+        # control device it found and calls proto_qmi_setup
+        script = ('. ../netifd-proto.sh; init_proto wwan setup wan "$1" ""; '
+                  'INCLUDE_ONLY=1; . ./qmi.sh; ctl_device="$2"; json_load "$data"; '
+                  'proto_qmi_setup wan && type proto_uqmid_setup > /dev/null')
+        r = subprocess.run(self.shell + ["-c", script, "wwan.sh",
+                                         json.dumps({"apn": "internet.example"}), self.dev.path],
+                           cwd=self.proto_dir, env=self.env_vars, capture_output=True,
+                           text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.errors(), [])
+        self.assertEqual(self.configure_args()["apn"], "internet.example")
+        self.assertEqual(self.status()["state"], "live")
+
+    def test_teardown(self):
+        self.setup_ok(self.config())
+        open(self.netifd_log, "w").close()
+        self.assertEqual(self.run_proto("qmi", "teardown", self.config()), 0, self.output)
+        self.assertEqual([(o, m) for o, m, _ in self.ubus_calls()],
+                         [("uqmid", "list"), ("uqmid.modem.wan", "down")])
+        self.assertEqual(self.calls("proto_init_update"), [["*", "0"]])
+        self.assertEqual(len(self.calls("proto_send_update")), 1)
+        wait_for(lambda: self.status()["state"] == "registered", timeout=15,
+                 what="session down")
+        self.assertFalse(self.dev.cmd(cmd="modem")["sessions"])
+        # the modem stays in uqmid for other users
+        self.assertIn("uqmid.modem.wan", self.env.ubus_list())
+
+    def test_setup_again_after_teardown(self):
+        self.setup_ok(self.config())
+        self.run_proto("qmi", "teardown", self.config())
+        open(self.netifd_log, "w").close()
+        self.setup_ok(self.config())
+        self.assertEqual(self.ubus_calls("uqmid", "add_modem"), [])
+        self.assertEqual(self.status()["state"], "live")
+
+    def test_modem_added_before_is_used(self):
+        # a modem uqmid already has (e.g. from OneManager) is used by its name
+        rc, _ = self.env.ubus("uqmid", "add_modem", {"name": "lte", "device": self.dev.path})
+        self.assertEqual(rc, 0)
+        self.setup_ok(self.config())
+        self.assertEqual(self.ubus_calls("uqmid", "add_modem"), [])
+        self.assertEqual(self.ubus_calls("uqmid.modem.lte", "configure")[0][2]["pdptype"], "ipv4")
+        self.assertEqual(self.updates()[0]["data"], {"modem": "lte"})
+        self.assertEqual(self.status("lte")["state"], "live")
+        open(self.netifd_log, "w").close()
+        self.run_proto("qmi", "teardown", self.config())
+        self.assertEqual(len(self.ubus_calls("uqmid.modem.lte", "down")), 1)
+
+    def test_device_through_symlink(self):
+        link = os.path.join(self.env.workdir, "by-id-modem")
+        os.symlink(self.dev.path, link)
+        rc, _ = self.env.ubus("uqmid", "add_modem", {"name": "lte", "device": self.dev.path})
+        self.assertEqual(rc, 0)
+        self.setup_ok(self.config(device=link))
+        self.assertEqual(self.ubus_calls("uqmid", "add_modem"), [])
+
+    def test_delay(self):
+        self.setup_ok(self.config())
+        quick = self.elapsed
+        self.run_proto("qmi", "teardown", self.config())
+        self.setup_ok(self.config(delay="3"))
+        self.assertGreaterEqual(self.elapsed, 3)
+        self.assertGreater(self.elapsed, quick + 2)
+
+
+class QmiErrors(Proto):
+    def tearDown(self):
+        self.check_no_uqmi()
+
+    def test_no_device_option(self):
+        self.assertEqual(self.run_proto("qmi", "setup", {}), 1)
+        self.assertEqual(self.errors(), [["NO_DEVICE"]])
+        self.assertEqual(self.calls("proto_set_available"), [["wan", "0"]])
+        self.assertEqual(self.ubus_calls(), [])
+
+    def test_device_missing(self):
+        self.assertEqual(self.run_proto("qmi", "setup", self.config(device="/nonexistent/cdc-wdm9")), 1)
+        self.assertEqual(self.errors(), [["NO_DEVICE"]])
+
+    def test_no_network_interface(self):
+        shutil.rmtree(self.sysfs)
+        self.assertEqual(self.run_proto("qmi", "setup", self.config()), 1)
+        self.assertEqual(self.errors(), [["NO_IFACE"]])
+        self.assertEqual(self.ubus_calls(), [])
+
+    def test_wrong_pin(self):
+        self.dev.cmd(cmd="sim_lock", pin="1234", state="pin_required")
+        self.assertEqual(self.run_proto("qmi", "setup", self.config(pincode="0000")), 1, self.output)
+        self.assertEqual(self.errors(), [["PIN_FAILED"]])
+        self.assertTrue(self.blocked())
+        self.assertLess(self.elapsed, 30)
+        # one wrong try, and the session is not left trying
+        self.assertEqual(self.dev.cmd(cmd="sim")["pin_retries"], 2)
+        self.assertEqual(len(self.ubus_calls("uqmid.modem.wan", "down")), 1)
+
+    def test_right_pin(self):
+        self.dev.cmd(cmd="sim_lock", pin="1234", state="pin_required")
+        self.setup_ok(self.config(pincode="1234"))
+        self.assertEqual(self.configure_args()["pin"], "1234")
+        self.assertEqual(self.dev.cmd(cmd="sim")["state"], "ready")
+
+    def test_pin_not_given(self):
+        self.dev.cmd(cmd="sim_lock", pin="1234", state="pin_required")
+        self.assertEqual(self.run_proto("qmi", "setup", self.config()), 1, self.output)
+        self.assertEqual(self.errors(), [["PIN_NOT_SPECIFIED"]])
+        self.assertTrue(self.blocked())
+        self.assertEqual(self.dev.cmd(cmd="sim")["pin_retries"], 3)
+
+    def test_pin_tries_below_limit(self):
+        self.dev.cmd(cmd="sim_lock", pin="1234", state="pin_required")
+        rc, _ = self.env.ubus("uqmid", "add_modem", {"name": "wan", "device": self.dev.path})
+        self.assertEqual(rc, 0)
+        # two wrong tries from somewhere else leave one
+        for _ in range(2):
+            self.env.ubus("uqmid.modem.wan", "uim_verify_pin1", {"value": "0000"})
+        self.assertEqual(self.dev.cmd(cmd="sim")["pin_retries"], 1)
+        self.assertEqual(self.run_proto("qmi", "setup", self.config(pincode="1234")), 1, self.output)
+        self.assertEqual(self.errors(), [["PIN_TRIES_BELOW_LIMIT"]])
+        self.assertEqual(self.dev.cmd(cmd="sim")["pin_retries"], 1)
+
+    def test_registration_timeout(self):
+        # the network never takes the modem: given up after 2 * timeout + 20 s
+        self.dev.cmd(cmd="respond", service=3, message=36,
+                     tlvs=[[1, "020101020108"], [17, "010b"]], replace=True)
+        self.assertEqual(self.run_proto("qmi", "setup", self.config(timeout="1")), 1, self.output)
+        self.assertEqual(self.errors(), [["NETWORK_REGISTRATION_FAILED"]])
+        self.assertFalse(self.blocked())
+        self.assertGreaterEqual(self.elapsed, 22)
+        self.assertLess(self.elapsed, 40)
+        self.assertEqual(len(self.ubus_calls("uqmid.modem.wan", "down")), 1)
+
+    def test_puk_needed(self):
+        self.dev.cmd(cmd="sim_lock", pin="1234", state="puk_required")
+        self.assertEqual(self.run_proto("qmi", "setup", self.config(pincode="1234")), 1, self.output)
+        self.assertEqual(self.errors(), [["PUK_NEEDED"]])
+        self.assertTrue(self.blocked())
+
+
+class UqmidProto(Proto):
+    """proto uqmid: the same handler, with puk and roaming."""
+
+    def test_puk_and_roaming(self):
+        self.dev.cmd(cmd="sim_lock", pin="1234", puk="12345678", state="puk_required")
+        self.setup_ok(self.config(pincode="4321", puk="12345678", roaming="0"), proto="uqmid",
+                      interface="lte")
+        args = self.configure_args("lte")
+        self.assertEqual(args["puk"], "12345678")
+        self.assertEqual(args["pin"], "4321")
+        self.assertIs(args["roaming"], False)
+        self.assertEqual(self.dev.cmd(cmd="sim")["state"], "ready")
+        self.assertEqual(self.updates()[0]["data"], {"modem": "lte"})
+
+    def test_two_modems(self):
+        dev2 = self.env.fake_device(name="cdc-wdm1", fixtures=[DEFAULT_MODEM])
+        self.add_netdev(dev2.path, "wwan1")
+        self.setup_ok(self.config(), proto="uqmid", interface="lte")
+        self.setup_ok({"device": dev2.path, "dhcp": "0"}, proto="uqmid", interface="lte2")
+        self.assertEqual(self.status("lte")["state"], "live")
+        self.assertEqual(self.status("lte2")["state"], "live")
+        self.assertEqual(self.updates()[-1]["ifname"], "wwan1")
+
+    def test_name_taken_by_other_device(self):
+        dev2 = self.env.fake_device(name="cdc-wdm1", fixtures=[DEFAULT_MODEM])
+        rc, _ = self.env.ubus("uqmid", "add_modem", {"name": "lte", "device": dev2.path})
+        self.assertEqual(rc, 0)
+        self.setup_ok(self.config(), proto="uqmid", interface="lte")
+        rc, lst = self.env.ubus("uqmid", "list")
+        self.assertEqual([(m["name"], m["device"]) for m in lst["modems"]],
+                         [("lte", self.dev.path)])
+
+
+class NoUqmid(Proto):
+    def start_uqmid(self):
+        pass
+
+    def test_uqmid_not_running(self):
+        self.assertEqual(self.run_proto("qmi", "setup", self.config()), 1, self.output)
+        self.assertEqual(self.errors(), [["UQMID_NOT_RUNNING"]])
+        self.check_no_uqmi()
+
+    def test_teardown_without_uqmid(self):
+        self.assertEqual(self.run_proto("qmi", "teardown", self.config()), 0, self.output)
+        self.assertEqual(self.calls("proto_init_update"), [["*", "0"]])
+
+
+class Hotplug(unittest.TestCase):
+    """uqmid.hotplug.sh marks proto uqmid and proto qmi interfaces available."""
+
+    def setUp(self):
+        import tempfile
+        self.dir = tempfile.mkdtemp(prefix="uqmid-hotplug-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        lib = os.path.join(self.dir, "lib")
+        os.makedirs(os.path.join(lib, "netifd"))
+        shutil.copy(os.path.join(SHIM, "functions.sh"), lib)
+        shutil.copy(os.path.join(SHIM, "netifd-proto.sh"), os.path.join(lib, "netifd"))
+        with open(os.path.join(REPO, "uqmid", "uqmid.hotplug.sh")) as f:
+            script = f.read()
+        # the two files it sources come from the test root
+        self.assertIn(". /lib/functions.sh\n", script)
+        self.assertIn(". /lib/netifd/netifd-proto.sh\n", script)
+        script = script.replace(" /lib/", " %s/" % lib)
+        self.script = os.path.join(self.dir, "hotplug.sh")
+        with open(self.script, "w") as f:
+            f.write(script)
+        self.dev = os.path.join(self.dir, "dev")
+        os.makedirs(self.dev)
+        os.symlink("/dev/null", os.path.join(self.dev, "cdc-wdm10"))
+        with open(os.path.join(self.dir, "network"), "w") as f:
+            f.write("""
+config interface lan
+	option proto static
+	option device /dev/cdc-wdm0
+config interface wwan
+	option proto uqmid
+	option device /dev/cdc-wdm0
+config interface lte
+	option proto qmi
+	option device /dev/cdc-wdm0
+config interface other
+	option proto qmi
+	option device /dev/cdc-wdm1
+config interface byid
+	option proto qmi
+	option device %s/cdc-wdm10
+""" % self.dev)
+        self.log = os.path.join(self.dir, "netifd.log")
+
+    def run_hotplug(self, action, devname):
+        open(self.log, "w").close()
+        env = dict(os.environ, ACTION=action, DEVNAME=devname, NETIFD_LOG=self.log,
+                   UCI_CONFIG_DIR=self.dir)
+        env.update(jshn_env())
+        r = subprocess.run(shell() + [self.script], env=env, capture_output=True, text=True,
+                           timeout=10)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(self.log) as f:
+            return [line.rstrip("\n").split("\t")[1:] for line in f]
+
+    def test_add(self):
+        self.assertEqual(self.run_hotplug("add", "cdc-wdm0"), [["wwan", "1"], ["lte", "1"]])
+
+    def test_remove(self):
+        self.assertEqual(self.run_hotplug("remove", "cdc-wdm1"), [["other", "0"]])
+
+    def test_two_digits_and_symlink(self):
+        # the config names a link to the node (as /dev/serial/by-id does)
+        os.unlink(os.path.join(self.dev, "cdc-wdm10"))
+        os.symlink("/dev/cdc-wdm10", os.path.join(self.dev, "cdc-wdm10"))
+        self.assertEqual(self.run_hotplug("add", "cdc-wdm10"), [["byid", "1"]])
+
+    def test_other_devices_and_actions(self):
+        self.assertEqual(self.run_hotplug("add", "ttyUSB0"), [])
+        self.assertEqual(self.run_hotplug("change", "cdc-wdm0"), [])
+
+
+class Init(unittest.TestCase):
+    """uqmid.init.sh, with rc.common's procd functions recorded."""
+
+    def test_service(self):
+        stub = """
+procd_open_instance() { echo open; }
+procd_set_param() { echo "param $*"; }
+procd_close_instance() { echo close; }
+"""
+        script = os.path.join(REPO, "uqmid", "uqmid.init.sh")
+        r = subprocess.run(shell() + ["-c", stub + '. "$1"; echo "START=$START STOP=$STOP USE_PROCD=$USE_PROCD"; start_service', "sh", script],
+                           capture_output=True, text=True, timeout=10)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = r.stdout.splitlines()
+        values = dict(kv.split("=") for kv in lines[0].split())
+        # before netifd (START=20), stopped after it (STOP=90)
+        self.assertLess(int(values["START"]), 20)
+        self.assertGreater(int(values["STOP"]), 90)
+        self.assertEqual(values["USE_PROCD"], "1")
+        self.assertEqual(lines[1:], [
+            "open", "param command /usr/sbin/uqmid", "param respawn",
+            "param stdout 1", "param stderr 1", "close"])
+
+
+if __name__ == "__main__":
+    unittest.main()

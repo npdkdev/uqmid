@@ -1,0 +1,6 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Test stand-in for uqmi: the hand-over must never run it.
+(IFS='	'; printf '%s\n' "uqmi	$*" >> "$NETIFD_LOG")
+echo "uqmi must not run" >&2
+exit 1
