@@ -109,7 +109,7 @@ class DmsMethods(EnvTestCase):
         self.reply(GET_IDS)
         rc, raw, _ = self.call("dms_get_ids")
         self.assertEqual(rc, OK)
-        self.assertIsNone(raw)
+        self.assertEqual(raw, obj())
 
     def test_get_ids_error(self):
         self.reply(GET_IDS, result=1, error=DEVICE_NOT_READY)

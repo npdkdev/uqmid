@@ -619,7 +619,7 @@ per-command methods. Field names follow libqmi's names in snake case.
 
 | method | arguments | reply |
 |---|---|---|
-| `dms_get_ids` | - | `{"esn", "imei", "meid", "imeisv"}`, strings, in this order, each left out when the modem sends no such TLV (QMI DMS "Get IDs" 0x0025: TLVs 0x10, 0x11, 0x12, 0x13) |
+| `dms_get_ids` | - | `{"esn", "imei", "meid", "imeisv"}`, strings, in this order, each left out when the modem sends no such TLV, `{}` when it sends none (QMI DMS "Get IDs" 0x0025: TLVs 0x10, 0x11, 0x12, 0x13) |
 | `dms_get_model`, `dms_get_revision`, `dms_get_manufacturer` | - | `{"value": "<text>"}`, no data when the TLV is missing (DMS 0x0022 "Get Model", 0x0023 "Get Revision", 0x0021 "Get Manufacturer": TLV 0x01) |
 | `nas_get_home_network` | - | `{"mcc", "mnc", "description"}` |
 | `nas_get_operator_name` | - | `{"spn", "plmn_name", "long_name", "short_name"}` |
