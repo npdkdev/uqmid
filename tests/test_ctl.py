@@ -29,5 +29,16 @@ class CtlSync(EnvTestCase):
         self.assertNotIn(dump["state_name"], ("UNCONFIGURED", "RESYNC", "FAILED"))
 
 
+    def test_mbim_is_not_supported(self):
+        dev = self.env.fake_device()
+        self.env.start_uqmid()
+
+        rc, _ = self.env.ubus("uqmid", "add_modem",
+                              {"name": "modem0", "device": dev.path, "driver": "mbim"})
+        self.assertEqual(rc, 8)  # UBUS_STATUS_NOT_SUPPORTED
+        self.assertNotIn("uqmid.modem.modem0", self.env.ubus_list())
+        self.assertFalse(dev.requests(CTL, CTL_SYNC), "the device is not opened")
+
+
 if __name__ == "__main__":
     unittest.main()

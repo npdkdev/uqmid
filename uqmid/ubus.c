@@ -156,7 +156,9 @@ static int add_modem(struct ubus_context *ctx, struct ubus_object *obj, struct u
 		if (!strcmp(driver, "qmi")) {
 			/* default */
 		} else if (!strcmp(driver, "mbim")) {
-			qmi_over_mbim = true;
+			/* QMI over MBIM is not done yet, see docs/status.md */
+			LOG_ERROR("ubus add_modem: driver mbim is not supported yet.");
+			return UBUS_STATUS_NOT_SUPPORTED;
 		} else {
 			LOG_ERROR("ubus add_modem: invalid driver. Valid qmi or mbim.");
 			return UBUS_STATUS_INVALID_ARGUMENT;
