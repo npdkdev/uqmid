@@ -236,12 +236,38 @@ class Client(ClientTestCase):
             self.assertEqual(self.uqmi("-d", dev, "--get-versions"), ref)
         self.assertEqual(self.dev.log(), [])
 
+    def assertUsage(self, got, ref, msg=None):
+        """The client's usage is upstream's, with the help of commands
+        added beyond upstream uqmi (phase 4) in between: every upstream
+        line in order, every other line an option or its continuation."""
+        self.assertEqual(got[:2], ref[:2], msg)
+        lines = got[2].split("\n")
+        pos = 0
+        for want in ref[2].split("\n"):
+            amb = "is ambiguous; possibilities:"
+            if amb in want and pos < len(lines) and amb in lines[pos]:
+                # getopt names every match, the added commands too
+                head, opts = want.split(amb)
+                ghead, gopts = lines[pos].split(amb)
+                self.assertEqual(ghead, head, msg)
+                self.assertLessEqual(set(opts.split()), set(gopts.split()), msg)
+                pos += 1
+                continue
+            while pos < len(lines) and lines[pos] != want:
+                extra = lines[pos]
+                self.assertTrue(extra.startswith("  --") or extra.startswith("    "),
+                                (msg, extra))
+                pos += 1
+            self.assertLess(pos, len(lines), (msg, want))
+            pos += 1
+        self.assertEqual(pos, len(lines), msg)
+
     def test_no_device(self):
         ref = self.ref_run("--get-versions")
         self.assertEqual(ref[0], 1)
         self.assertTrue(ref[2].startswith("No device given\n" + USAGE_FIRST), ref[2])
-        self.assertEqual(self.uqmi("--get-versions"), ref)
-        self.assertEqual(self.uqmi(), self.ref_run())
+        self.assertUsage(self.uqmi("--get-versions"), ref)
+        self.assertUsage(self.uqmi(), self.ref_run())
 
     def test_getopt_errors(self):
         # getopt's message, then the usage text, exit 1, nothing sent;
@@ -252,7 +278,7 @@ class Client(ClientTestCase):
             ref = self.ref_run("-d", self.ref_dev.path, *args)
             self.assertEqual(ref[0], 1, args)
             self.assertIn(USAGE_FIRST, ref[2])
-            self.assertEqual(self.uqmi("-d", self.dev.path, *args), ref, args)
+            self.assertUsage(self.uqmi("-d", self.dev.path, *args), ref, args)
         self.assertEqual(requests(self.dev), [])
 
     def test_keep_and_release_client_id(self):
