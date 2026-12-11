@@ -10,6 +10,9 @@ preference, and LTE bands 1, 3, 7 and 20 in both the legacy (0x15) and the
 extended LTE band TLV (set 0x24, get 0x23). Setting one LTE band TLV sets
 the other too, as a modem does; "extended_lte": null makes a modem that
 does not know the extended TLV (get leaves it out, set ignores it).
+The NR5G SA and NSA band TLVs (set 0x2f and 0x30, get 0x2c and 0x2d, 8 x u64,
+bands n1 to n512) are kept the same way; "nr5g_sa" and "nr5g_nsa" start as
+null, a modem without 5G NR (get leaves them out, set ignores them).
 
     {"cmd": "fake", "service": 3, "selection": {...}, "enabled": false}
         -> {"selection": {...}, "enabled": bool}
@@ -36,6 +39,8 @@ FIELDS = {
 }
 SET_EXTENDED_LTE = 0x24         # 4 x u64, bands 1 to 256
 GET_EXTENDED_LTE = 0x23
+# field: (TLV in set, TLV in get), 8 x u64, NR bands n1 to n512
+NR5G = {"nr5g_sa": (0x2f, 0x2c), "nr5g_nsa": (0x30, 0x2d)}
 NETWORK_SELECTION = 0x16        # set: mode u8, mcc u16, mnc u16; get: mode u8
 MANUAL_NETWORK_SELECTION = 0x1b  # get: mcc u16, mnc u16, pcs digit u8
 
@@ -56,6 +61,8 @@ def init(dev):
         "band_preference": BANDS_DEFAULT,
         "lte_band_preference": LTE_DEFAULT,
         "extended_lte": [LTE_DEFAULT, 0, 0, 0],
+        "nr5g_sa": None,
+        "nr5g_nsa": None,
     }
     dev.nas_enabled = True
 
@@ -70,6 +77,9 @@ def answer(dev):
                      struct.pack("<HHB", sel["mcc"], sel["mnc"], 0).hex()])
     if sel["extended_lte"] is not None:
         tlvs.append([GET_EXTENDED_LTE, struct.pack("<4Q", *sel["extended_lte"]).hex()])
+    for name, (_, tlv) in NR5G.items():
+        if sel[name] is not None:
+            tlvs.append([tlv, struct.pack("<8Q", *sel[name]).hex()])
     return sorted(tlvs)
 
 
@@ -89,6 +99,9 @@ def handle(dev, client, message, req, ok, fail):
             masks = list(struct.unpack("<4Q", req[SET_EXTENDED_LTE]))
             dev.nas_sel["extended_lte"] = masks
             dev.nas_sel["lte_band_preference"] = masks[0]
+        for name, (tlv, _) in NR5G.items():
+            if tlv in req and dev.nas_sel[name] is not None:
+                dev.nas_sel[name] = list(struct.unpack("<8Q", req[tlv]))
         ok([])
         return True
     if message == GET_SYSTEM_SELECTION:

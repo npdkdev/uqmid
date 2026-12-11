@@ -511,6 +511,18 @@ field left out, and any `unknown`.
    `nas_set_system_selection '{"band_preference": "<the value noted>"}'`
    and check that nothing changes. Only if the owner wants to test it:
    remove one GSM band from the mask, check the get, then restore.
+7. **5G NR band lock** (a 5G modem with a 5G SIM and network): note
+   `nr5g_sa_band_preference` and `nr5g_nsa_band_preference` first and
+   compare them with `qmicli --nas-get-system-selection-preference`
+   ("NR5G SA band preference", "NR5G NSA band preference"); note whether
+   the modem sends them at all. Then
+   `nas_set_system_selection '{"nr5g_nsa_bands": "<the NR band in use>"}'`
+   (NSA, with LTE anchor) or `nr5g_sa_bands` (SA): the get shows only that
+   band and the modem stays on 5G NR (`nas_get_signal_info` type `5gnr` or
+   both LTE and 5G NR). Restore with the lists noted first. Note whether
+   the modem answers an error, and whether the lock takes effect at once
+   or only after the modem is reset (`dms_reset`). Same through
+   `uqmi -d /dev/cdc-wdm0 --nr5g-nsa-bands <band>`.
 
 ## Phase 3: `phase3-client`
 

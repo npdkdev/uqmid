@@ -41,7 +41,9 @@
 	__uqmi_command(nas_get_rf_band_info, get-rf-band-info, no, QMI_SERVICE_NAS), \
 	__uqmi_command(nas_get_system_selection, get-system-selection, no, QMI_SERVICE_NAS), \
 	__uqmi_command(nas_set_band_preference, band-preference, required, CMD_TYPE_OPTION), \
-	__uqmi_command(nas_set_lte_bands, lte-bands, required, CMD_TYPE_OPTION) \
+	__uqmi_command(nas_set_lte_bands, lte-bands, required, CMD_TYPE_OPTION), \
+	__uqmi_command(nas_set_nr5g_sa_bands, nr5g-sa-bands, required, CMD_TYPE_OPTION), \
+	__uqmi_command(nas_set_nr5g_nsa_bands, nr5g-nsa-bands, required, CMD_TYPE_OPTION) \
 
 #define nas_helptext \
 		"  --set-network-modes <modes>:      Set usable network modes (Syntax: <mode1>[,<mode2>,...])\n" \
@@ -68,4 +70,6 @@
 		"  --get-system-selection:           Get system selection preference\n" \
 		"  --band-preference <hex>:          Set band preference (64 bit mask)\n" \
 		"  --lte-bands <bands>:              Set LTE bands (Syntax: <band1>[,<band2>,...])\n" \
+		"  --nr5g-sa-bands <bands>:          Set 5G NR SA bands (Syntax: <band1>[,<band2>,...])\n" \
+		"  --nr5g-nsa-bands <bands>:         Set 5G NR NSA bands (Syntax: <band1>[,<band2>,...])\n" \
 
