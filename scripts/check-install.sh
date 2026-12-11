@@ -368,12 +368,17 @@ ours_names="uqmid uqmi"
 
 # smoke <with client?>: ubusd, uqmid and the client in the rootfs
 smoke() {
-	in_root "mkdir -p /var/run/ubus; ubusd >/dev/null 2>&1 & sleep 1;
+	# Wait until ubusd answers, and until uqmid's object is there, instead
+	# of fixed sleeps. Stop the two by pid, not killall: /proc is the
+	# host's, so killall would also stop another run's ubusd.
+	in_root "mkdir -p /var/run/ubus; ubusd >/dev/null 2>&1 & ubusd_pid=\$!
+		n=0; until ubus list >/dev/null 2>&1 || [ \$n -ge 20 ]; do sleep 1; n=\$((n+1)); done
 		uqmi -d /dev/cdc-wdm0 --get-versions > /tmp/c1.out 2>/tmp/c1.err; echo \$? > /tmp/c1.rc
-		uqmid >/tmp/uqmid.log 2>&1 & sleep 2
+		uqmid >/tmp/uqmid.log 2>&1 & uqmid_pid=\$!
+		n=0; until ubus list uqmid >/dev/null 2>&1 || [ \$n -ge 20 ]; do sleep 1; n=\$((n+1)); done
 		ubus call uqmid list > /tmp/list.out 2>&1; echo \$? > /tmp/list.rc
 		uqmi -d /dev/cdc-wdm0 --get-versions > /tmp/c2.out 2>/tmp/c2.err; echo \$? > /tmp/c2.rc
-		killall uqmid ubusd 2>/dev/null; true"
+		kill \$uqmid_pid \$ubusd_pid 2>/dev/null; wait; true"
 	if [ "$(cat "$R/tmp/list.rc")" = 0 ]; then
 		pass "uqmid starts with the rootfs's ubusd: 'ubus call uqmid list' answers"
 	else
