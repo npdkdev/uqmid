@@ -28,7 +28,7 @@ enum sim_fsm_state {
 
 enum sim_fsm_event {
 	SIM_EV_REQ_START,
-	SIM_EV_REQ_CONFIGURED,
+	SIM_EV_REQ_CONFIGURED, /* a new PIN or PUK: try again if the SIM waits for one */
 	SIM_EV_REQ_DESTROY,
 	SIM_EV_REQ_RESET, /* the modem starts over: back to IDLE */
 

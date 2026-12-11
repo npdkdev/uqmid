@@ -219,10 +219,15 @@ uqmid_modem_remove(struct modem *modem)
 }
 
 int
-uqmid_modem_configured(struct modem *modem)
+uqmid_modem_configured(struct modem *modem, bool new_secret)
 {
 	/* only stores the settings: the session starts with up */
 	modem->config.configured = true;
+
+	/* a SIM that waits for a PIN or PUK tries the new one */
+	if (new_secret && modem->sim.fi &&
+	    (modem->sim.fi->state == SIM_ST_FAIL_PIN_REQUIRED || modem->sim.fi->state == SIM_ST_FAIL_PUK_REQUIRED))
+		osmo_fsm_inst_dispatch(modem->sim.fi, SIM_EV_REQ_CONFIGURED, NULL);
 	return 0;
 }
 

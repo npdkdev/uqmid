@@ -271,6 +271,26 @@ void uqmid_ubus_packet_service_event(struct modem *modem, bool connected, int ip
 	talloc_free(event);
 }
 
+void uqmid_ubus_sim_event(struct modem *modem, const char *state)
+{
+	char *event;
+
+	if (!ubus_ctx || !modem->ubus.name)
+		return;
+
+	event = talloc_asprintf(modem, "%s.sim", modem->ubus.name);
+	if (!event)
+		return;
+
+	blob_buf_init(&ev, 0);
+	blobmsg_add_string(&ev, "name", modem->name);
+	blobmsg_add_string(&ev, "state", state);
+	blobmsg_add_u32(&ev, "pin_retries", modem->sim.pin_retries);
+	blobmsg_add_u32(&ev, "puk_retries", modem->sim.puk_retries);
+	ubus_send_event(ubus_ctx, event, ev.head);
+	talloc_free(event);
+}
+
 static void uqmid_ubus_reconnect_timer(struct uloop_timeout *timeout)
 {
 	static struct uloop_timeout retry = {
@@ -425,7 +445,8 @@ static int modem_configure(struct ubus_context *ctx, struct ubus_object *obj, st
 		modem->config.mtu = blobmsg_get_u32(tb[CFG_MTU]);
 	modem->config.pdp_type = pdp_type;
 
-	if (uqmid_modem_configured(modem))
+	if (uqmid_modem_configured(modem, (modem->config.pin && (tb[CFG_PIN] || tb[CFG_PINCODE])) ||
+					  (modem->config.puk && tb[CFG_PUK])))
 		return UBUS_STATUS_UNKNOWN_ERROR;
 
 	return UBUS_STATUS_OK;

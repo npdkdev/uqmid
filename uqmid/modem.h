@@ -185,7 +185,7 @@ void uqmid_modem_close(struct modem *modem);
 void uqmid_modem_set_last_error(struct modem *modem, const char *error);
 int uqmid_modem_remove(struct modem *modem);
 int uqmid_modem_start(struct modem *modem);
-int uqmid_modem_configured(struct modem *modem);
+int uqmid_modem_configured(struct modem *modem, bool new_secret);
 void uqmid_modem_set_error(struct modem *modem, const char *error);
 
 typedef void (*uqmid_modem_get_opmode_cb)(void *data, int opmode_err, int opmode);
