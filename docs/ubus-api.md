@@ -729,6 +729,10 @@ refuses the indications sends no event, and uqmid logs it.
 - `state`, `sim`, `serving_system`, `packet_service` are always sent:
   subscribing to them succeeds and changes nothing, and unsubscribing
   never stops them.
+- `nmea` follows `loc_start` and `loc_stop` (service note `loc`):
+  subscribing succeeds and changes nothing, unsubscribing never stops it.
+  A subscription does not start GNSS, which would power the receiver
+  behind the caller's back.
 - Subscriptions outlive a resync and the modem going `gone`: the
   indications are asked for again when the modem registers again (the
   NAS indications are set when the modem starts its network search). A
@@ -739,7 +743,6 @@ refuses the indications sends no event, and uqmid logs it.
 | `INVALID_ARGUMENT` (2) | `event` missing or unknown | `"Unknown event"` |
 | `INVALID_ARGUMENT` (2) | `thresholds` for another event than `signal`, a value out of range, more than 16, or a union beyond 16 | `"Invalid argument"` |
 | `INVALID_ARGUMENT` (2) | `unsubscribe_indications` without a matching subscription | `"Not subscribed"` |
-| `NOT_SUPPORTED` (8) | `nmea` (until LOC is joined) | `"Not supported"` |
 
 ### Methods beyond uqmi
 
@@ -780,8 +783,9 @@ Sent with `ubus send` as `uqmid.modem.<name>.<event>`. Every event has
 | `sms_new` | WMS event report with a new message (subscription) | `storage` (`sim` or `me`, the names of uqmi's `--storage`), `index` (int, for `wms_get_message`) |
 | `nmea` | LOC NMEA indication, while LOC is started with `loc_start` (see service note `loc`) | `sentence` |
 
-`state`, `sim`, `serving_system` and `packet_service` are always sent. The
-others only while somebody is subscribed (see `subscribe_indications`).
+`state`, `sim`, `serving_system` and `packet_service` are always sent,
+`nmea` while LOC is started. `signal` and `sms_new` only while somebody is
+subscribed (see `subscribe_indications`).
 
 `serving_system` is sent for every serving system indication of the modem,
 from the start of the network search on; it does not wait for a change. The
@@ -966,8 +970,8 @@ main LOC client. Its NMEA string (TLV 0x01) may hold several sentences;
 each sentence becomes one event, in order, with `sentence` without its
 line end. Empty lines are skipped. The events follow what the modem sends:
 after `loc_stop` the modem no longer sends NMEA to uqmid's client.
-`subscribe_indications` does not take `nmea` yet; it is joined to LOC after
-phase 5 (docs/phase3-parallel.md).
+`subscribe_indications` takes `nmea` and changes nothing: the events
+follow `loc_start` and `loc_stop`, not subscriptions.
 
 When the modem goes away, stops answering or is synced again, its client
 ids are gone and with them the LOC session: no more `nmea` events. uqmid

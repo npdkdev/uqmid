@@ -73,14 +73,13 @@ const struct blobmsg_policy uqmid_events_policy[__EVENTS_ARG_MAX] = {
 };
 
 /* the event names of docs/ubus-api.md: the subscriptions first, then the
- * ones that are always sent, then nmea */
+ * ones that need no subscription (nmea follows loc_start and loc_stop) */
 static const char * const names[] = {
 	[SUB_SIGNAL] = "signal",
 	[SUB_SMS_NEW] = "sms_new",
 	"state", "sim", "serving_system", "packet_service",
 	"nmea",
 };
-#define EV_NMEA (ARRAY_SIZE(names) - 1)
 
 static struct events_modem *events_find(struct modem *modem, bool create);
 
@@ -408,8 +407,6 @@ static int parse_args(struct ubus_context *ctx, struct ubus_request_data *req, s
 			break;
 	if (!tb[EVENTS_ARG_EVENT] || i == ARRAY_SIZE(names))
 		return reply_error(ctx, req, -UBUS_STATUS_INVALID_ARGUMENT, "Unknown event");
-	if (i == EV_NMEA)
-		return reply_error(ctx, req, -UBUS_STATUS_NOT_SUPPORTED, "Not supported");
 
 	sub->event = i;
 	*has_thresholds = tb[EVENTS_ARG_THRESHOLDS];

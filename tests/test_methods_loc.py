@@ -209,6 +209,20 @@ class Nmea(LocTestCase):
         time.sleep(0.5)
         self.assertEqual(len(events.events()), 4)
 
+    def test_subscription_changes_nothing(self):
+        # subscribe_indications takes nmea but starts nothing: the events
+        # follow loc_start and loc_stop
+        events = self.env.listen(OBJ + ".nmea")
+        n = len(self.loc_requests())
+        self.assertEqual(self.call("subscribe_indications", {"event": "nmea"}), (0, None))
+        self.assertEqual(len(self.loc_requests()), n)
+        self.assertEqual(self.nmea(GGA + "\r\n"), [])
+        self.assertEqual(self.call("loc_start"), (0, None))
+        self.assertEqual(self.call("unsubscribe_indications", {"event": "nmea"}), (0, None))
+        self.assertEqual(len(self.nmea(GGA + "\r\n")), 1)
+        self.assertEqual(self.sentences(events, 1),
+                         [(OBJ + ".nmea", {"name": MODEM, "sentence": GGA})])
+
     def test_events_after_other_runs(self):
         # the indications stay on uqmid's client while other methods run
         events = self.env.listen(OBJ + ".nmea")

@@ -147,7 +147,7 @@ class ServingSystem(EventsBase):
 
     def test_sent_without_subscription_and_subscribe_changes_nothing(self):
         self.go_live()
-        for name in ("state", "sim", "serving_system", "packet_service"):
+        for name in ("state", "sim", "serving_system", "packet_service", "nmea"):
             self.assertIsNone(self.subscribe({"event": name}))
             self.assertIsNone(self.unsubscribe({"event": name}))
         self.assertIsNone(self.unsubscribe({"event": "serving_system"}))
@@ -278,7 +278,6 @@ class Signal(EventsBase):
         cases = [
             ({}, UBUS_STATUS_INVALID_ARGUMENT, "Unknown event"),
             ({"event": "weather"}, UBUS_STATUS_INVALID_ARGUMENT, "Unknown event"),
-            ({"event": "nmea"}, UBUS_STATUS_NOT_SUPPORTED, "Not supported"),
             ({"event": "sms_new", "thresholds": [-90]}, UBUS_STATUS_INVALID_ARGUMENT,
              "Invalid argument"),
             ({"event": "signal", "thresholds": [-200]}, UBUS_STATUS_INVALID_ARGUMENT,
