@@ -53,12 +53,17 @@ Read first: `docs/ubus-api.md` ("Conventions", "Per-command methods",
 5. A static that a handler writes (option values, request structs) must be
    tagged `UQMI_CMD_STATE` (`uqmi/commands.h`). `tests/test_cmd_state.py`
    fails otherwise. Constant tables stay `const`.
-6. Fixtures use made-up values only: no real IMSI, ICCID, IMEI, MSISDN,
+6. A command that changes the state of the QMI client it is sent on (IP
+   family, mux binding, a client reset, indication registration) must run
+   on a client of its own, as in uqmi. The list is `own_client` in
+   `uqmid/cmd_table.c` (WDS: `wds_set_ip_family`, `wds_bind_mux`,
+   `wds_reset`). Ask the main thread to add to it on `phase2-base`.
+7. Fixtures use made-up values only: no real IMSI, ICCID, IMEI, MSISDN,
    cell id or location.
-7. Commits: `uqmid: <area>: <change>` (or `tests: ...`, `docs: ...`),
+8. Commits: `uqmid: <area>: <change>` (or `tests: ...`, `docs: ...`),
    small, each with `Signed-off-by`. Never rewrite `phase2-base` or
    upstream history.
-8. There is no modem here: say "tested against the fake device", never
+9. There is no modem here: say "tested against the fake device", never
    that something works on hardware, and add hardware cases for the owner.
 
 ## Build and test

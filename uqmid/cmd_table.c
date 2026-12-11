@@ -58,6 +58,14 @@ static const struct {
 	{ "wds_set_autoconnect_settings", REFUSED_SESSION },
 };
 
+/* commands that change the state of their client (uqmi used a new client
+ * per process, so the change never outlived the command) */
+static const char * const own_client[] = {
+	"wds_set_ip_family",
+	"wds_bind_mux",
+	"wds_reset",
+};
+
 #define __uqmi_command(_name, _optname, _arg, _type) \
 	[__UQMI_COMMAND_##_name] = { #_name, #_optname, _arg##_argument, _type }
 static const struct {
@@ -125,6 +133,9 @@ static void table_init(void)
 		for (j = 0; j < ARRAY_SIZE(refused); j++)
 			if (!strcmp(refused[j].name, commands[i].name))
 				c->refused = refused[j].text;
+		for (j = 0; j < ARRAY_SIZE(own_client); j++)
+			if (!strcmp(own_client[j], commands[i].name))
+				c->own_client = true;
 
 		if (c->type == CMD_TYPE_OPTION || c->refused)
 			continue;
