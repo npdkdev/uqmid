@@ -14,9 +14,17 @@
  * Lesser General Public License for more details.
  */
 
+/*
+ * Built only with data/qmi-service-sar.json (QMI_HAVE_SAR, CMakeLists.txt).
+ * The list starts with its comma so that it can be empty.
+ */
+#ifdef QMI_HAVE_SAR
 #define __uqmi_sar_commands \
-	__uqmi_command(sar_get_state, sar-rf-get-state, no, QMI_SERVICE_SAR), \
+	, __uqmi_command(sar_get_state, sar-rf-get-state, no, QMI_SERVICE_SAR), \
 	__uqmi_command(sar_set_state, sar-rf-set-state, required, QMI_SERVICE_SAR)
+#else
+#define __uqmi_sar_commands
+#endif
 
 #define sar_helptext \
 		"  --sar-rf-get-state:                         Get the RF SAR state\n" \

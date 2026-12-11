@@ -15,6 +15,8 @@
  * Lesser General Public License for more details.
  */
 
+#ifdef QMI_HAVE_SAR
+
 #include "qmi-message.h"
 
 /* libqmi's QmiSarRfState: 0 is the default state, 1 to 8 the board's */
@@ -52,3 +54,5 @@ cmd_sar_set_state_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct q
 	qmi_set_sar_rf_set_state_request(msg, &sreq);
 	return QMI_CMD_REQUEST;
 }
+
+#endif /* QMI_HAVE_SAR */

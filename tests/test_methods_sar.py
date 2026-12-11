@@ -8,7 +8,10 @@ requests the fake device saw (tests/fake/sar.py keeps the state).
 
 import unittest
 
-from golden import GoldenTestCase, OBJ, commands
+import os
+
+from golden import GoldenTestCase, OBJ
+from harness import REPO
 
 SAR = 0x11
 RF_SET_STATE = 0x0001
@@ -21,13 +24,12 @@ UNKNOWN_ERROR = 9
 INVALID_STATE = "Invalid SAR RF state (0-8)"
 
 
-# The SAR commands are built once data/qmi-service-sar.json (libqmi's file)
-# is imported; until then the branch carries the tests, the fake device and
-# the handlers, and these tests are skipped.
-WIRED = any(c["method"] == "sar_get_state" for c in commands())
+# The SAR commands are built only with data/qmi-service-sar.json (libqmi's
+# file, CMakeLists.txt); without it these tests are skipped.
+BUILT = os.path.exists(os.path.join(REPO, "data", "qmi-service-sar.json"))
 
 
-@unittest.skipUnless(WIRED, "SAR is not in the command table yet (waits for data/qmi-service-sar.json)")
+@unittest.skipUnless(BUILT, "SAR is not built (no data/qmi-service-sar.json)")
 class Sar(GoldenTestCase):
     def call(self, method, params=None, timeout=10):
         return self.env.ubus(OBJ, method, params, timeout=timeout)
