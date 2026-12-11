@@ -717,7 +717,10 @@ blocked"`); `dms_get_pin_status` gives the tries left.
 The DMS client is shared with uqmid's own state machine:
 `dms_set_operating_mode` changes the mode the state machine reads, and
 the state machine sets the mode again when `up`/`down` or a recovery asks
-for it. `dms_reset` resets that client (QMI "reset" of the DMS service).
+for it. `dms_reset` resets the QMI client it is sent on (indication
+registrations and the like), so it belongs in the `own_client` list
+(`uqmid/cmd_table.c`) and runs on a client of its own, as in uqmi, never
+on the client of the state machine.
 
 Fixed (no golden compare, upstream uqmi crashes or sends a broken message):
 
