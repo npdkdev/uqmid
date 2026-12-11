@@ -295,3 +295,30 @@ here.
 6. **Timeout**: `request '{"service": 3, "message": 33, "timeout_ms": 1}'`
    (network scan) answers `Request timed out`, and uqmid keeps answering
    step 1 afterwards.
+
+## Phase 3: `phase3-configure`
+
+Run with the modem added, the SIM unlocked and no session up; `down`
+between steps. Note any step whose result differs, with the modem model.
+
+1. **Profile and credentials**: `configure` with the operator's `apn`, and
+   `auth`, `username` and `password` where the operator needs them, then
+   `up`: the session comes up. `wds_get_profile_settings` on the modem's
+   first 3GPP profile shows that APN.
+2. **Configured profile**: `configure '{"profile": "<n>"}'` with a profile
+   that already holds the right APN, then `up`: the session comes up and
+   that profile is not changed (compare `wds_get_profile_settings` before
+   and after).
+3. **IPv4 and IPv6**: `pdptype` `ipv4v6` with a `v6apn` (or `v6profile`)
+   where the operator has one: both families come up.
+4. **Modes**: `configure '{"modes": "lte"}'`, `up`: `nas_get_system_selection`
+   or `nas_get_serving_system` shows LTE only. Then `modes` `all` and `up`
+   again.
+5. **PLMN**: only if the owner wants to test it: `plmn` with the home
+   network's MCCMNC, `up`: `nas_get_plmn` shows `manual` and the session
+   comes up. Then `plmn` `"0"`, `up`: `nas_get_plmn` shows `automatic`.
+   Make sure the modem registers again afterwards.
+6. **Timeout**: without the antenna (or in a place with no signal),
+   `configure '{"timeout": 15}'` and `up`: after 15 to 20 seconds the state
+   is `failed` with `last_error` `Network registration failed`. With the
+   antenna back, `up` again: the session comes up.
