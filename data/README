@@ -7,3 +7,4 @@ They are used as data only; no libqmi C code is copied.
 
 Files added in this fork (one line each: file, source, libqmi commit or
 "written by hand", what was kept):
+qmi-service-sar.json: libqmi data/qmi-service-sar.json, commit 1cad48593c8335b9b18992f97bf5320b110a112a, whole file (RF Set State, RF Get State)
