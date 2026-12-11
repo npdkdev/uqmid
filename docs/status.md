@@ -221,6 +221,11 @@ in `docs/phase2-parallel.md`.
   the only argument limit left is 4096 bytes per argument against huge
   ubus calls. One byte length fields (PIN, APN, ...) are checked per
   service. Checked with ASan and UBSan on the engine, dms and uim tests.
+- **Client id requests wait as long as the request that needs them**
+  (found by the nas worker). The CTL request for a client id had the
+  default 5 s timeout, so a modem slower than that to give a client id
+  failed a network scan that may take 30 s. It now takes the timeout of
+  the request that asked for it; uqmi waited without a limit.
 - **Upstream bug fixed: `--wda-set-data-format <unknown>`** sent an
   uninitialized link layer protocol. It is now initialized to "unknown", so
   uqmi's own check refuses it with its own text. Not golden-tested, because

@@ -131,6 +131,18 @@ class Engine(GoldenTestCase):
                      tlvs=[[0x01, msisdn.encode().hex()]], replace=True)
         self.assertEqual(self.call("dms_get_msisdn"), (0, {"value": msisdn}))
 
+    def test_slow_client_id(self):
+        # the client id request waits as long as the request that needs it
+        # (uqmi waited for it without a limit); wds_reset runs on a new
+        # client, so it always asks for one
+        self.dev.cmd(cmd="respond", service=0x01, message=0x00, tlvs=[], replace=True)
+        self.dev.cmd(cmd="delay", ms=6000)
+        try:
+            rc, reply = self.call("wds_reset", {"timeout_ms": 20000}, timeout=30)
+        finally:
+            self.dev.cmd(cmd="delay", ms=0)
+        self.assertEqual((rc, reply), (0, None))
+
     def test_hidden_command(self):
         # nas_set_system_selection runs only when an option queued it
         self.assertEqual(self.call("nas_set_system_selection", {}),
