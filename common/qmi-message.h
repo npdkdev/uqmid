@@ -54,6 +54,28 @@
 #include "qmi-enums-uim.h"
 #include "qmi-message-uim.h"
 
+/* phase 4 services, built when their data file is there (CMakeLists.txt) */
+#ifdef QMI_HAVE_LOC
+#if __has_include("qmi-enums-loc.h")
+#include "qmi-enums-loc.h"
+#endif
+#include "qmi-message-loc.h"
+#endif
+
+#ifdef QMI_HAVE_SAR
+#if __has_include("qmi-enums-sar.h")
+#include "qmi-enums-sar.h"
+#endif
+#include "qmi-message-sar.h"
+#endif
+
+#ifdef QMI_HAVE_TMD
+#if __has_include("qmi-enums-tmd.h")
+#include "qmi-enums-tmd.h"
+#endif
+#include "qmi-message-tmd.h"
+#endif
+
 #define qmi_set(_data, _field, _val) \
 	do { \
 		(_data)->set._field = 1; \

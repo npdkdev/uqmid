@@ -96,6 +96,9 @@ static const char *service_name(int type, const char *name)
 		{ QMI_SERVICE_WMS, "wms" },
 		{ QMI_SERVICE_WDA, "wda" },
 		{ QMI_SERVICE_UIM, "uim" },
+		{ QMI_SERVICE_LOC, "loc" },
+		{ QMI_SERVICE_SAR, "sar" },
+		{ QMI_SERVICE_TMD, "tmd" },
 	};
 	int i;
 
