@@ -292,10 +292,20 @@ On `phase3-base` since the workers started:
   fail at start. Now 15.
 - 11da6af: built without unwind tables (`-fno-asynchronous-unwind-tables
   -fno-unwind-tables`). uqmid is plain C with no exceptions or
-  backtraces, so `.eh_frame` was never read. Stripped aarch64 uqmid (SDK
-  24.10.8): 266533 to 200997 bytes; mipsel stays 200168 (OpenWrt already
-  builds it that way); native 261192 to 228424. The part shares in
-  `docs/phase3-parallel.md` are unchanged; the gain is reserve.
+  backtraces, so `.eh_frame` was never read. That is about 28 KB of
+  aarch64 code (`.eh_frame` and `.eh_frame_hdr`); mipsel is unchanged
+  (OpenWrt already builds it that way); native 261192 to 228424 bytes.
+  Correction: the drop of the aarch64 file from 266533 to 200997 bytes
+  that I first wrote here was mostly padding, not code. The aarch64
+  linker puts the writable segment on a 64 KB page, so the file size
+  jumps by up to 64 KB of zeros when the code crosses a page boundary;
+  after the phase 3 and 4 merges the file is back at 266709 bytes with
+  201677 bytes loaded. `scripts/check-package-size.sh` now prints the
+  loaded size (the sum of the ELF load segments) beside the file size.
+  The budget is still checked on the file size, which is the stricter
+  number; the zeros compress to almost nothing in the image. The part
+  shares in `docs/phase3-parallel.md` are unchanged; the gain is
+  reserve.
 - 0138d94: LOC, SAR and TMD come in when their data file does (see rule
   2 in `docs/phase3-parallel.md`), asked for by the loc and tmd workers.
 
@@ -306,6 +316,13 @@ Merged part branches:
 | `phase4-uim` | `uim_read_transparent` with `--uim-file-path` | 307 OK | 201013 / 200200 (+16 / +32) |
 | `phase4-tmd` | TMD (0x18) by hand: `tmd_get_devices`, `tmd_get_level` | 322 OK | 201013 / 200200 (no change at page size) |
 | `phase4-request` | raw `request` method, queued with the uqmi runs; size accepted by the owner (about 4.7 KB, share 3 KB) | 337 OK | 201061 / 200216 |
+| `phase3-configure` | every `proto qmi` option in `configure`, used at up; first 3GPP profile (was the last) | merged with events and dms | see below |
+| `phase5-events` | `serving_system`, `signal`, `sms_new` events, `subscribe_indications` | merged with dms | see below |
+| `phase4-dms` | `dms_get_ids`, `dms_get_model`, `dms_get_revision`, `dms_get_manufacturer` | 405 OK | 266709 (201677 loaded) / 200280 (153116 loaded) |
+
+After the configure, events and dms merges the aarch64 code crossed a
+64 KB page, so the file is back at 266709 bytes (see the 11da6af note);
+the loaded size grew by about 0.6 KB.
 
 ## What phases 3 to 6 need
 
