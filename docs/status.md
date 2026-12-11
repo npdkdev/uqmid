@@ -367,8 +367,41 @@ Fixes on `phase3-base` after the last merges:
 All of this is tested against the fake device only. The cases for a real
 modem are in `docs/hardware-test.md`.
 
-Still open: 5G NR band preference in `nas` system selection (left out by
-the nas worker; the 4G and 3G bands are there).
+5G NR band preference in `nas` system selection, left open by the nas
+worker, is done on `nas-nr5g-bands` (below).
+
+### `nas-nr5g-bands`: 5G NR band preference (2026-12-11)
+
+The NR5G SA and NSA band TLVs of libqmi's "set/get system selection
+preference" were already in `data/qmi-service-nas.json` (set 0x2f and
+0x30, get 0x2c and 0x2d, 8 x 64 bit each, bands n1 to n512); only the
+commands were missing.
+
+- uqmi options `--nr5g-sa-bands <list>` and `--nr5g-nsa-bands <list>`,
+  ubus arguments `nr5g_sa_bands` and `nr5g_nsa_bands` of
+  `nas_set_system_selection` and `nas_set_plmn`, sent in the same request
+  as the other selections; error `Invalid NR5G band`. One list sets one
+  mode only; a lock for both SA and NSA takes both.
+- `nas_get_system_selection` adds `nr5g_sa_band_preference` and
+  `nr5g_nsa_band_preference` (band numbers), each left out when the modem
+  does not send it.
+- The LTE and NR band lists share one parser; LTE behaves as before.
+- The fake device keeps both NR masks; it starts as a modem without 5G NR
+  (both left out), so the earlier tests see the same replies.
+- Hardware case 7 of `phase4-nas` in `docs/hardware-test.md`.
+
+| check | result |
+|---|---|
+| whole suite, `UQMID_REQUIRE_ALL=1` | 770 tests OK (722 s) |
+| stripped uqmid, native | 261384 bytes, as master (text +876, data +192, bss +96 bytes) |
+| stripped uqmi client, native | 35024 bytes, as master |
+| anon memory, idle | 260 KB without libc (300 KB total); master in the same container 252 to 256 KB; budget 300 KB without libc |
+| anon memory, live, default events and subscribed | 264 KB without libc |
+| SDK aarch64_generic | rc 0; /usr/sbin/uqmid 266717 bytes, 212677 loaded (+608); uqmid ipk 95163, uqmi ipk 9587 |
+| SDK mipsel_24kc | rc 0; /usr/sbin/uqmid 200280 bytes, 161656 loaded (+448); uqmid ipk 80487, uqmi ipk 9194 |
+
+Still open: the hardware tests (`docs/hardware-test.md`), which need a
+modem.
 
 ## What phases 3 to 6 needed
 
