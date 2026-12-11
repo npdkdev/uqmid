@@ -101,6 +101,17 @@ print_earfcn_info(uint32_t earfcn)
 	}
 }
 
+static const char *
+print_enum(const char * const *names, unsigned int n, unsigned int val)
+{
+	if (val >= n || !names[val])
+		return "unknown";
+
+	return names[val];
+}
+
+#define PRINT_ENUM(names, val) print_enum(names, ARRAY_SIZE(names), val)
+
 static char *
 print_radio_interface(int8_t radio_interface)
 {
@@ -391,7 +402,7 @@ print_system_info(uint8_t svc_status, uint8_t tsvc_status, bool preferred, bool 
 		  bool network_id_valid, char *mcc, char *mnc,
 		  bool lac_valid, uint16_t lac)
 {
-	static const char *map_service[] = {
+	static const char * const map_service[] = {
 		[QMI_NAS_SERVICE_STATUS_NONE] = "none",
 		[QMI_NAS_SERVICE_STATUS_LIMITED] = "limited",
 		[QMI_NAS_SERVICE_STATUS_AVAILABLE] = "available",
@@ -399,7 +410,7 @@ print_system_info(uint8_t svc_status, uint8_t tsvc_status, bool preferred, bool 
 		[QMI_NAS_SERVICE_STATUS_POWER_SAVE] = "power save",
 	};
 
-	static const char *map_roaming[] = {
+	static const char * const map_roaming[] = {
 		[QMI_NAS_ROAMING_STATUS_OFF] = "off",
 		[QMI_NAS_ROAMING_STATUS_ON] = "on",
 		[QMI_NAS_ROAMING_STATUS_BLINK] = "blink",
@@ -415,7 +426,7 @@ print_system_info(uint8_t svc_status, uint8_t tsvc_status, bool preferred, bool 
 		[QMI_NAS_ROAMING_STATUS_BANNER_OFF] = "banner off",
 	};
 
-	static const char *map_network[] = {
+	static const char * const map_network[] = {
 		[QMI_NAS_NETWORK_SERVICE_DOMAIN_NONE] = "none",
 		[QMI_NAS_NETWORK_SERVICE_DOMAIN_CS] = "cs",
 		[QMI_NAS_NETWORK_SERVICE_DOMAIN_PS] = "ps",
@@ -423,17 +434,17 @@ print_system_info(uint8_t svc_status, uint8_t tsvc_status, bool preferred, bool 
 		[QMI_NAS_NETWORK_SERVICE_DOMAIN_UNKNOWN] = "unknown",
 		};
 
-	blobmsg_add_string(&status, "service_status", map_service[svc_status]);
-	blobmsg_add_string(&status, "true_service_status", map_service[tsvc_status]);
+	blobmsg_add_string(&status, "service_status", PRINT_ENUM(map_service, svc_status));
+	blobmsg_add_string(&status, "true_service_status", PRINT_ENUM(map_service, tsvc_status));
 	blobmsg_add_u8(&status, "preferred_data_path", preferred);
 
 	if (system_info) {
 		if (domain_valid)
-			blobmsg_add_string(&status, "domain", map_network[domain]);
+			blobmsg_add_string(&status, "domain", PRINT_ENUM(map_network, domain));
 		if (service_cap_valid)
-			blobmsg_add_string(&status, "service", map_network[service_cap]);
+			blobmsg_add_string(&status, "service", PRINT_ENUM(map_network, service_cap));
 		if (roaming_status_valid)
-			blobmsg_add_string(&status, "roaming_status", map_roaming[roaming_status]);
+			blobmsg_add_string(&status, "roaming_status", PRINT_ENUM(map_roaming, roaming_status));
 		if (forbidden_valid)
 			blobmsg_add_u8(&status, "forbidden", forbidden);
 		if (network_id_valid) {
@@ -450,7 +461,7 @@ print_system_info(uint8_t svc_status, uint8_t tsvc_status, bool preferred, bool 
 static void
 cmd_nas_get_system_info_cb(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg)
 {
-	static const char *cell_status[] = {
+	static const char * const cell_status[] = {
 		[QMI_NAS_CELL_ACCESS_STATUS_NORMAL_ONLY] = "normal",
 		[QMI_NAS_CELL_ACCESS_STATUS_EMERGENCY_ONLY] = "emergency",
 		[QMI_NAS_CELL_ACCESS_STATUS_NO_CALLS] = "no calls",
@@ -558,7 +569,7 @@ cmd_nas_get_system_info_cb(struct qmi_dev *qmi, struct qmi_request *req, struct 
 			blobmsg_add_u8(&status, "ims_voice_support", res.data.ims_voice_support);
 		if (res.set.lte_cell_access_status)
 			blobmsg_add_string(&status, "cell_access_status",
-					   cell_status[res.data.lte_cell_access_status]);
+					   PRINT_ENUM(cell_status, res.data.lte_cell_access_status));
 		if (res.set.network_selection_registration_restriction)
 			blobmsg_add_u32(&status, "registration_restriction",
 					res.data.network_selection_registration_restriction);
@@ -617,7 +628,7 @@ cmd_nas_get_system_info_prepare(struct qmi_dev *qmi, struct qmi_request *req, st
 static void
 print_channel_info(int32_t cell_id, int32_t channel, uint32_t bw)
 {
-	static const char *map_bandwidth[] = {
+	static const char * const map_bandwidth[] = {
 		[QMI_NAS_DL_BANDWIDTH_1_4] = "1.4",
 		[QMI_NAS_DL_BANDWIDTH_3] = "3",
 		[QMI_NAS_DL_BANDWIDTH_5] = "5",
@@ -631,14 +642,14 @@ print_channel_info(int32_t cell_id, int32_t channel, uint32_t bw)
 	blobmsg_add_u32(&status, "cell_id", cell_id);
 	blobmsg_add_u32(&status, "channel", channel);
 	print_earfcn_info(channel);
-	blobmsg_add_string(&status, "bandwidth", map_bandwidth[bw]);
+	blobmsg_add_string(&status, "bandwidth", PRINT_ENUM(map_bandwidth, bw));
 }
 
 static void
 cmd_nas_get_lte_cphy_ca_info_cb(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg)
 {
 	struct qmi_nas_get_lte_cphy_ca_info_response res;
-	static const char *scell_state[] = {
+	static const char * const scell_state[] = {
 		[QMI_NAS_SCELL_STATE_DECONFIGURED] = "deconfigured",
 		[QMI_NAS_SCELL_STATE_DEACTIVATED] = "deactivated",
 		[QMI_NAS_SCELL_STATE_ACTIVATED] = "activated",
@@ -667,7 +678,7 @@ cmd_nas_get_lte_cphy_ca_info_cb(struct qmi_dev *qmi, struct qmi_request *req, st
 					   res.data.phy_ca_agg_secondary_cells[i].rx_channel,
 					   res.data.phy_ca_agg_secondary_cells[i].dl_bandwidth);
 			blobmsg_add_string(&status, "state",
-					   scell_state[res.data.phy_ca_agg_secondary_cells[i].state]);
+					   PRINT_ENUM(scell_state, res.data.phy_ca_agg_secondary_cells[i].state));
 			blobmsg_close_table(&status, c);
 		}
 	} else {
@@ -681,7 +692,7 @@ cmd_nas_get_lte_cphy_ca_info_cb(struct qmi_dev *qmi, struct qmi_request *req, st
 					   res.data.phy_ca_agg_scell_info.rx_channel,
 					   res.data.phy_ca_agg_scell_info.dl_bandwidth);
 			blobmsg_add_string(&status, "state",
-					   scell_state[res.data.phy_ca_agg_scell_info.state]);
+					   PRINT_ENUM(scell_state, res.data.phy_ca_agg_scell_info.state));
 			blobmsg_close_table(&status, c);
 		}
 	}
@@ -1099,7 +1110,7 @@ static void
 cmd_nas_get_plmn_cb(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg)
 {
 	struct qmi_nas_get_system_selection_preference_response res;
-	static const char *modes[] = {
+	static const char * const modes[] = {
 		[QMI_NAS_NETWORK_SELECTION_PREFERENCE_AUTOMATIC] = "automatic",
 		[QMI_NAS_NETWORK_SELECTION_PREFERENCE_MANUAL] = "manual",
 	};
@@ -1109,7 +1120,7 @@ cmd_nas_get_plmn_cb(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg
 
 	c = blobmsg_open_table(&status, NULL);
 	if (res.set.network_selection_preference) {
-		blobmsg_add_string(&status, "mode", modes[res.data.network_selection_preference]);
+		blobmsg_add_string(&status, "mode", PRINT_ENUM(modes, res.data.network_selection_preference));
 	}
 	if (res.set.manual_network_selection) {
 		blobmsg_add_u32(&status, "mcc", res.data.manual_network_selection.mcc);
