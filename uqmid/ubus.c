@@ -39,6 +39,8 @@
 #include "cmd.h"
 #include "request.h"
 
+#include "events.h"
+
 struct ubus_context *ubus_ctx = NULL;
 static struct blob_buf b;
 static const char *ubus_path;
@@ -837,6 +839,9 @@ static struct ubus_method modem_instance_object_methods[] = {
 	UBUS_METHOD_NOARG("networkstatus", modem_networkstatus),
 	UBUS_METHOD_NOARG("dump", modem_dump_state),
 	UBUS_METHOD("request", uqmid_request_handler, uqmid_request_policy),
+
+	UBUS_METHOD("subscribe_indications", uqmid_events_subscribe, uqmid_events_policy),
+	UBUS_METHOD("unsubscribe_indications", uqmid_events_unsubscribe, uqmid_events_policy),
 	//	{ .name = "serving_system", .handler = modem_get_serving_system},
 };
 

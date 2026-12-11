@@ -322,3 +322,26 @@ between steps. Note any step whose result differs, with the modem model.
    `configure '{"timeout": 15}'` and `up`: after 15 to 20 seconds the state
    is `failed` with `last_error` `Network registration failed`. With the
    antenna back, `up` again: the session comes up.
+
+## Phase 5: `phase5-events`
+
+Add the modem with the SIM in, and watch the events in a second shell with
+`ubus listen 'uqmid.modem.*'`. Note any event that is missing or whose
+fields differ from the matching `nas_get_*` call.
+
+1. **Serving system**: from the start of network search a
+   `uqmid.modem.<name>.serving_system` event arrives, and the state reaches
+   `live` without waiting 5 seconds after the modem registers. Its fields
+   match `nas_get_serving_system` called right after.
+2. **Signal**: `subscribe_indications '{"event": "signal", "thresholds":
+   [-100, -85, -70]}'`, then move the router (or shield the antenna) so the
+   RSSI crosses a threshold: `signal` events arrive with the fields of
+   `nas_get_signal_info`. `unsubscribe_indications '{"event": "signal",
+   "thresholds": [-100, -85, -70]}'`; no more `signal` events.
+3. **New SMS**: `subscribe_indications '{"event": "sms_new"}'`, send an SMS
+   to the SIM: one `sms_new` event with `storage` and `index`;
+   `wms_get_message '{"value": <index>}'` reads it. Unsubscribe, send another
+   SMS: no event.
+4. **Modem gone and back**: with both subscriptions on, unplug the modem (or
+   power-cycle it), plug it back: once the state is `live` again, step 2 and step 3
+   give events without subscribing again.

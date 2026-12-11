@@ -688,15 +688,43 @@ methods rely on. uqmi sent such messages on a client of its own (see
 
 ### `subscribe_indications`, `unsubscribe_indications`
 
-Arguments: `event` (one of the event names in "Events"). Turns the matching
-indications on in the modem (and off when the last subscriber leaves) so the
-event is sent. `signal` also takes `thresholds` (array of RSSI dBm values).
+Arguments: `event` (one of the event names in "Events"), and for `signal`
+also `thresholds` (array of RSSI values in dBm, -128 to 127, at most 16).
+Turns the matching indications on in the modem, so the event is sent, and
+off again when the last subscriber leaves.
 
 ```
 ubus call uqmid.modem.wwan subscribe_indications '{"event": "signal", "thresholds": [-100, -85, -70]}'
+ubus call uqmid.modem.wwan unsubscribe_indications '{"event": "signal", "thresholds": [-100, -85, -70]}'
 ```
-Reply: none. Subscriptions are counted per call; `unsubscribe_indications`
-undoes one.
+
+Reply: none. The call returns before the modem answers; a modem that
+refuses the indications sends no event, and uqmid logs it.
+
+- Subscriptions are counted per call, per modem; they are not tied to the
+  ubus client that made them. `unsubscribe_indications` undoes one: the
+  latest subscription of that event with the same thresholds (in any
+  order), or, without `thresholds`, the latest of that event.
+- `signal`: the modem reports at its own discretion when no subscription
+  gives thresholds; otherwise uqmid configures the union of the thresholds
+  of all `signal` subscriptions ("config signal info", RSSI), and reports
+  each crossing. A subscription that would bring the union beyond 16
+  values is refused.
+- `sms_new`: WMS "set event report" with the new message indicator.
+- `state`, `sim`, `serving_system`, `packet_service` are always sent:
+  subscribing to them succeeds and changes nothing, and unsubscribing
+  never stops them.
+- Subscriptions outlive a resync and the modem going `gone`: the
+  indications are asked for again when the modem registers again (the
+  NAS indications are set when the modem starts its network search). A
+  subscription made while the modem is not reachable takes effect then.
+
+| status | when | `error` |
+|---|---|---|
+| `INVALID_ARGUMENT` (2) | `event` missing or unknown | `"Unknown event"` |
+| `INVALID_ARGUMENT` (2) | `thresholds` for another event than `signal`, a value out of range, more than 16, or a union beyond 16 | `"Invalid argument"` |
+| `INVALID_ARGUMENT` (2) | `unsubscribe_indications` without a matching subscription | `"Not subscribed"` |
+| `NOT_SUPPORTED` (8) | `nmea` (until LOC is joined) | `"Not supported"` |
 
 ### Methods beyond uqmi
 
@@ -730,14 +758,26 @@ Sent with `ubus send` as `uqmid.modem.<name>.<event>`. Every event has
 |---|---|---|
 | `state` | modem state changes, including `gone` and `unresponsive` | `state`, `previous`, `reason` |
 | `sim` | SIM state changes | `name`, `state` (`ready`, `pin_required`, `puk_required`, `absent`, `error`), `pin_retries`, `puk_retries`; sent when `state` changes |
-| `serving_system` | NAS serving system indication | same fields as `nas_get_serving_system` |
+| `serving_system` | NAS serving system indication | same fields as `nas_get_serving_system`: `registration`, `radio_interface`, `plmn_mcc`, `plmn_mnc`, `plmn_description`, `roaming` (each only when the modem sent it) |
 | `packet_service` | WDS packet service status indication | `name`, `connected` (bool), `family` (`ipv4`/`ipv6`), `reason` (QMI call end reason number, 0 when connected) |
-| `signal` | NAS signal indication (subscription) | same fields as `nas_get_signal_info` |
-| `sms_new` | WMS event report (subscription) | `storage`, `index` |
+| `signal` | NAS signal info indication (subscription) | same fields as `nas_get_signal_info`: `type` and its values; with LTE and 5G NR at once (EN-DC), `value`: the array of both, as `nas_get_signal_info` replies |
+| `sms_new` | WMS event report with a new message (subscription) | `storage` (`sim` or `me`, the names of uqmi's `--storage`), `index` (int, for `wms_get_message`) |
 | `nmea` | LOC NMEA indication (subscription) | `sentence` |
 
 `state`, `sim`, `serving_system` and `packet_service` are always sent. The
-others only while somebody is subscribed.
+others only while somebody is subscribed (see `subscribe_indications`).
+
+`serving_system` is sent for every serving system indication of the modem,
+from the start of the network search on; it does not wait for a change. The
+modem state machine uses the same indication: while the modem searches a
+network, an indication that says registered moves it on at once instead of
+at the next 5 s poll (the poll stays, for modems that send no
+indications). The other NAS indications uqmid used to ask for (system
+info, subscription info) are turned off: nothing used them.
+
+`signal` and `sms_new` carry what the indication carries; an indication
+without the fields (a WMS event report for a message routed to the host, a
+signal indication without any signal) sends no event.
 
 ```
 ubus listen uqmid.modem.wwan.state
