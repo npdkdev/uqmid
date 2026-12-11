@@ -345,3 +345,20 @@ fields differ from the matching `nas_get_*` call.
 4. **Modem gone and back**: with both subscriptions on, unplug the modem (or
    power-cycle it), plug it back: once the state is `live` again, step 2 and step 3
    give events without subscribing again.
+
+## Phase 4: `phase4-dms`
+
+The DMS methods beyond uqmi, on a modem uqmid has brought up. Note any
+field that is missing or differs from what `qmicli -d <dev> --device-open-proxy
+--dms-get-ids` (and `--dms-get-model`, `--dms-get-revision`,
+`--dms-get-manufacturer`) shows on the same modem, if qmicli is at hand.
+
+1. **IDs**: `ubus call uqmid.modem.<name> dms_get_ids`. A GSM/LTE modem
+   shows `imei` and usually `imeisv`; a modem with CDMA support may add
+   `esn` and `meid`. `imei` is the same as `dms_get_imei` and `status`.
+2. **Model, revision, manufacturer**: `dms_get_model`, `dms_get_revision`,
+   `dms_get_manufacturer` each answer `{"value": ...}` with the same text
+   that `ubus call uqmid.modem.<name> status` shows.
+3. **Through uqmi**: `uqmi -s -d /dev/cdc-wdm0 --get-ids --get-model
+   --get-revision --get-manufacturer` prints the same four answers, one per
+   line.
