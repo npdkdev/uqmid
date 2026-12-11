@@ -98,7 +98,8 @@ Kept from upstream uqmid. No arguments, no reply.
 
 | state | meaning |
 |---|---|
-| `resync` | talking to the modem after open (CTL sync, versions) |
+| `unconfigured` | just added, before the device is opened |
+| `resync` | CTL sync after open, after a device came back or after requests timed out |
 | `get_version`, `get_model` | reading device information |
 | `poweroff` | waiting for `configure` |
 | `wait_uim` | waiting for the SIM |
@@ -107,10 +108,20 @@ Kept from upstream uqmid. No arguments, no reply.
 | `registered` | registered, no data session |
 | `start_iface` | data session coming up |
 | `live` | data session up |
-| `liveness` | checking an unanswered modem |
-| `failed` | gave up, see `last_error` |
-| `gone` | the device node went away; waiting for it to come back |
-| `unresponsive` | the node exists but the modem does not answer CTL |
+| `failed` | gave up, see `reason` / `last_error` |
+| `destroy` | being removed |
+| `gone` | the device node went away; uqmid looks for it every second and starts over with `resync` when it is back |
+| `unresponsive` | the node exists but the modem does not answer the CTL sync; uqmid tries `resync` again every 30 seconds |
+
+Three requests to one service timing out in a row make uqmid `resync` the
+modem. While the modem is in `resync` or `unresponsive`, calls that need the
+modem fail with TIMEOUT; while it is `gone`, with CONNECTION_FAILED. The
+modem object stays on ubus in both cases.
+
+`reason` in the `state` event (and `last_error` in `status`) says why the
+modem is in its state: `"Device removed"` for `gone`, `"Modem does not
+answer"` for `unresponsive`, the failure for `failed`, and `""` once the
+modem answers again.
 
 `dump` keeps the existing `state` (number) and `state_name` (upper case FSM
 name) fields; the strings above are the lower case FSM names.
@@ -229,14 +240,15 @@ ubus call uqmid.modem.wwan dump
 
 Existing method. Reply `{"opmode": <int>}` or, when the modem answers with an
 error, `{"operror": <int>}` (the QMI error code). When the modem does not
-answer, the call fails with TIMEOUT; when the modem is gone, with
-CONNECTION_FAILED; when uqmid has no DMS client, with UNKNOWN_ERROR. None of
-these send a reply body.
+answer, or the modem is in `resync` or `unresponsive`, the call fails with
+TIMEOUT; when the modem is `gone`, with CONNECTION_FAILED; when uqmid has no
+DMS client, with UNKNOWN_ERROR. None of these send a reply body.
 
 ### `networkstatus`
 
 Existing method. Asks the modem for the serving system and updates the
-cached state. No reply.
+cached state. No reply. Fails like `opmode` when the modem is `gone`,
+`resync` or `unresponsive`.
 
 ### `remove`
 
@@ -533,7 +545,7 @@ others only while somebody is subscribed.
 
 ```
 ubus listen uqmid.modem.wwan.state
-{ "uqmid.modem.wwan.state": { "name": "wwan", "state": "gone", "previous": "live", "reason": "device removed" } }
+{ "uqmid.modem.wwan.state": { "name": "wwan", "state": "gone", "previous": "live", "reason": "Device removed" } }
 ```
 
 ## The `uqmi` client
