@@ -117,6 +117,24 @@ class FakeQmi:
                 self.proc.wait()
 
 
+class EventLog:
+    def __init__(self, path):
+        self.path = path
+
+    def events(self, name=None):
+        """[(event name, data)], oldest first."""
+        found = []
+        with open(self.path) as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                for ev, data in json.loads(line).items():
+                    if name is None or ev == name:
+                        found.append((ev, data))
+        return found
+
+
 class Env:
     """One private ubusd plus whatever the test starts on it."""
 
@@ -162,6 +180,18 @@ class Env:
         out = r.stdout.strip()
         data = json.loads(out) if out else None
         return r.returncode, data
+
+    def listen(self, *patterns):
+        """Start collecting ubus events; read them with events()."""
+        path = os.path.join(self.workdir, "events-%d.log" % len(self.procs))
+        out = open(path, "w")
+        p = subprocess.Popen([self.ubus_bin, "-s", self.sock, "-S", "listen"] + list(patterns),
+                             stdout=out, stderr=subprocess.DEVNULL)
+        out.close()
+        self.procs.append(p)
+        # ubus listen gives no sign that it is registered: give it a moment
+        time.sleep(0.3)
+        return EventLog(path)
 
     def uqmid_output(self):
         if not self.uqmid:
