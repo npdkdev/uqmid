@@ -154,6 +154,12 @@ Reply: none. `configure` only stores the values: it does not power the
 radio on or start a session. Calling it while the session is up does not
 drop it; the new values apply at the next `up`.
 
+PIN and PUK: uqmid enters a configured PIN once, and only while the SIM
+has at least 2 tries left; a wrong PIN is not entered again. With a PUK
+and a PIN it unblocks the SIM and sets that PIN as the new one, also only
+with at least 2 PUK tries left. A SIM that waits for a PIN or PUK tries
+again when `configure` gives a new `pin`, `pincode` or `puk`.
+
 ### `up`, `down`
 
 `up` starts the data session (what `ifup` does through the protocol
@@ -550,7 +556,7 @@ Sent with `ubus send` as `uqmid.modem.<name>.<event>`. Every event has
 | event | when | fields |
 |---|---|---|
 | `state` | modem state changes, including `gone` and `unresponsive` | `state`, `previous`, `reason` |
-| `sim` | SIM state changes | `state` (`ready`, `pin_required`, `puk_required`, `absent`, `error`), `pin_retries`, `puk_retries` |
+| `sim` | SIM state changes | `name`, `state` (`ready`, `pin_required`, `puk_required`, `absent`, `error`), `pin_retries`, `puk_retries`; sent when `state` changes |
 | `serving_system` | NAS serving system indication | same fields as `nas_get_serving_system` |
 | `packet_service` | WDS packet service status indication | `name`, `connected` (bool), `family` (`ipv4`/`ipv6`), `reason` (QMI call end reason number, 0 when connected) |
 | `signal` | NAS signal indication (subscription) | same fields as `nas_get_signal_info` |
