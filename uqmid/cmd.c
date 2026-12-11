@@ -383,7 +383,16 @@ static void cmd_answer(struct qmi_service *service, struct qmi_request *req, str
 		ret = QMI_ERROR_DEVICE_GONE;
 
 	if (!ret) {
+		/* an answer with more data than uqmi's 2048 byte parse buffer
+		 * holds fails; upstream uqmi aborted */
+		qmi_overflow_take();
 		uqmi_cmd_answer(idx, msg);
+		if (qmi_overflow_take()) {
+			uqmi_cmd_status_init();
+			uqmi_cmd_add_error("Answer too large");
+			cmd_step_failed(run, idx, UBUS_STATUS_UNKNOWN_ERROR);
+			return;
+		}
 		cmd_step_output(run, idx);
 		run->pos++;
 		cmd_schedule(run);
@@ -519,7 +528,17 @@ static int cmd_send(struct cmd_run *run, int idx, char *arg)
 		return -1;
 	}
 
+	/* a request that does not fit (a TLV beyond uqmi's 2048 byte buffer,
+	 * the TLVs beyond the message) is refused; upstream uqmi aborted */
+	qmi_overflow_take();
+	qmi_msg_set_end((uint8_t *) msg + UQMI_CMD_MSG_LEN);
 	res = uqmi_cmd_prepare(idx, msg, arg);
+	qmi_msg_set_end(NULL);
+	if (qmi_overflow_take() && res == UQMI_STEP_REQUEST) {
+		uqmi_cmd_status_init();
+		uqmi_cmd_add_error("Invalid argument");
+		res = UQMI_STEP_EXIT;
+	}
 	if (res != UQMI_STEP_REQUEST) {
 		talloc_free(req);
 		return res;
@@ -634,30 +653,20 @@ static void cmd_run_next(struct uloop_timeout *t)
 }
 
 /*
- * The handlers copy string arguments into a 2048 byte buffer per TLV
- * (common/qmi-message.c aborts beyond it) and the TLVs into the request
- * without a bound. uqmi had the same limits, in a process of its own; in
- * uqmid an abort would take every modem down. These limits keep every
- * request well inside UQMI_CMD_MSG_LEN, even when a handler doubles the
- * bytes (hex, UCS-2); no uqmi argument needs more.
+ * A guard against huge ubus calls only: what does not fit in a request is
+ * refused when the request is built (cmd_send). The longest uqmi argument
+ * is an APDU, 2048 hex digits.
  */
-#define CMD_MAX_ARG	1024
-#define CMD_MAX_ARGS	1536
+#define CMD_MAX_ARG	4096
 
 static bool cmd_args_fit(struct cmd_run *run)
 {
-	size_t total = 0, len;
 	int i;
 
-	for (i = 0; i < run->n_steps; i++) {
-		if (!run->steps[i].arg)
-			continue;
-		len = strlen(run->steps[i].arg);
-		if (len > CMD_MAX_ARG)
+	for (i = 0; i < run->n_steps; i++)
+		if (run->steps[i].arg && strlen(run->steps[i].arg) > CMD_MAX_ARG)
 			return false;
-		total += len;
-	}
-	return total <= CMD_MAX_ARGS;
+	return true;
 }
 
 static int cmd_run_queue(struct ubus_context *ctx, struct ubus_request_data *req, struct cmd_run *run)

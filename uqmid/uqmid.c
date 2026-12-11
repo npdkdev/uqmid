@@ -30,6 +30,7 @@
 #include <getopt.h>
 #include <signal.h>
 
+#include "qmi-message.h"
 #include "uqmid.h"
 #include "ubus.h"
 
@@ -75,6 +76,10 @@ int main(int argc, char **argv)
 			return usage(argv[0]);
 		}
 	}
+
+	/* a request or an answer that does not fit uqmi's message buffers
+	 * fails instead of aborting the daemon */
+	qmi_alloc_abort = false;
 
 	uloop_init();
 	signal(SIGINT, handle_exit_signal);
