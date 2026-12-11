@@ -43,7 +43,8 @@ Every reply example below uses made-up values.
 
 Opens the device and starts the modem state machine. Arguments:
 `name` (string, required), `device` (string, required, e.g.
-`/dev/cdc-wdm0`), `driver` (`"qmi"` default, or `"mbim"` for QMI over MBIM).
+`/dev/cdc-wdm0`), `driver` (`"qmi"`, the default; `"mbim"`, QMI over
+MBIM, is not supported yet and returns `NOT_SUPPORTED`).
 
 ```
 ubus call uqmid add_modem '{"name": "wwan", "device": "/dev/cdc-wdm0"}'
@@ -134,17 +135,23 @@ The names are the UCI options of `proto qmi`.
 
 | argument | meaning |
 |---|---|
-| `apn`, `v6apn` | APN for IPv4 and for IPv6 (default: `apn`) |
-| `auth` | `none`, `pap`, `chap`, `both` |
+| `apn` | APN |
 | `username`, `password` | credentials |
 | `pin` (alias `pincode`), `puk` | SIM PIN and PUK |
 | `pdptype` | `ipv4` (default), `ipv6`, `ipv4v6` |
-| `profile`, `v6profile` | modem profile index to use instead of an APN |
 | `roaming` (bool) | allow data while roaming (default true) |
-| `modes` | network modes, same words as `--set-network-modes` |
-| `plmn` | `MCCMNC` to register to, `""` for automatic |
 | `autoconnect` (bool) | reconnect with backoff after a drop (default true) |
 | `mtu` (int) | MTU for the network interface |
+
+Planned for phase 3, with `proto uqmid` (accepted and ignored until then):
+
+| argument | meaning |
+|---|---|
+| `v6apn` | APN for IPv6 (default: `apn`) |
+| `auth` | `none`, `pap`, `chap`, `both` |
+| `profile`, `v6profile` | modem profile index to use instead of an APN |
+| `modes` | network modes, same words as `--set-network-modes` |
+| `plmn` | `MCCMNC` to register to, `""` for automatic |
 | `timeout` (int) | seconds to wait for registration before `failed` |
 
 ```
