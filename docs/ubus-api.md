@@ -626,8 +626,8 @@ per-command methods. Field names follow libqmi's names in snake case.
 | `sar_get_state` | - | `{"state": <int>}` |
 | `sar_set_state` | `state` (int) | none |
 | `loc_start`, `loc_stop` | `interval_ms` for start | none; NMEA arrives as the `nmea` event |
-| `tmd_get_devices` | - | `{"devices": ["<id>", ...]}` |
-| `tmd_get_level` | `device` (string) | `{"level": <int>, "mitigation": <int>}` |
+| `tmd_get_devices` | - | `{"devices": ["<id>", ...], "max_level": {"<id>": <int>, ...}}` |
+| `tmd_get_level` | `value`: the device id (string, 1 to 32 bytes) | `{"level": <int>, "mitigation": <int>}` (missing ones left out) |
 
 Exact field lists are fixed in this file before each method is coded.
 
@@ -1040,6 +1040,66 @@ Fixed (uqmi's output was not defined; tested without a golden compare):
 
 None of the WMS commands changes the state of its client, so none needs a
 client of its own.
+
+### Service `tmd`
+
+The Thermal Mitigation Device service (0x18): the parts of the modem that
+can be slowed down when it gets hot (power amplifier, modem processor, ...)
+and how far each is slowed. libqmi has no TMD data file; the two messages
+uqmid uses are defined by hand in `data/qmi-service-tmd.json`, from the ids
+in `docs/plan.md` (section 5). Both are uqmi commands too:
+`--tmd-get-devices` and `--tmd-get-level <device>`.
+
+`tmd_get_devices` sends "get mitigation device list" (0x0020) and returns
+every device id in the modem's order, and the highest level of each:
+
+```
+ubus call uqmid.modem.wwan tmd_get_devices
+{
+	"devices": [
+		"pa",
+		"modem"
+	],
+	"max_level": {
+		"pa": 3,
+		"modem": 3
+	}
+}
+```
+
+A modem with no devices gives `{"devices": [], "max_level": {}}`. A list
+cut short by the modem ends at the last whole entry. A device id that
+the list names twice is named twice in both members.
+
+`tmd_get_level` sends "get mitigation level" (0x0022) for the device id in
+`value` (TLV 0x01: a one byte length and the id) and returns `level`, the
+level the device is at now (reply TLV 0x10), and `mitigation`, the level
+the thermal engine asked for (reply TLV 0x11; it can differ from `level`
+while the device moves to it). Levels go from 0 (not slowed) up to the
+device's `max_level`. A TLV the modem leaves out is left out of the reply.
+
+```
+ubus call uqmid.modem.wwan tmd_get_level '{"value": "modem"}'
+{
+	"level": 1,
+	"mitigation": 2
+}
+```
+
+The device id is `value`, as for every uqmi command that takes a value
+(an earlier draft of this file called it `device`, which would clash with
+uqmi's `--device` option). `value` must be 1 to 32 bytes; anything else is refused with
+`INVALID_ARGUMENT`, `{"error": "Invalid device id (1 to 32 characters)"}`,
+and nothing is sent. A device id the modem does not know is answered by the
+modem with a QMI error, returned as for any QMI error. A modem without the
+TMD service answers `NOT_SUPPORTED`, `{"error": "Not supported"}`, or
+refuses the client id (`{"error": "Failed to connect to service"}`).
+
+No TMD command changes the state of its client; both run on uqmid's main
+TMD client, which is allocated at the first call.
+
+Tested against the fake device only (`tests/fake/tmd.py`); the message
+layout is checked on a modem in `docs/hardware-test.md` (phase 4, tmd).
 
 ## Changing this file
 
