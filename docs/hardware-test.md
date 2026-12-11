@@ -66,3 +66,29 @@ what upstream uqmi printed for the same command before uqmid was installed
    in a loop from two shells for a minute. No error other than `Too many
    requests` (only with many shells), no `Request timed out`.
 
+## Phase 2: `uim`
+
+With the modem added and idle. Compare each answer with what upstream
+`uqmi -s -d /dev/cdc-wdm0` printed for the same command.
+
+1. **SIM state**: `ubus call uqmid.modem.<name> uim_get_sim_state` gives the
+   same fields as `uqmi --uim-get-sim-state`. Note `card_application_state`
+   and the tries.
+2. **Verify PIN**: only with a SIM that has a PIN and more than one try
+   left: `uim_verify_pin1 '{"value": "<pin>"}'` with the right PIN (no
+   reply data). Do not try a wrong PIN on a SIM with one try left.
+3. **Power cycle**: with the interface down, `uim_power_off '{"uim_slot":
+   "1"}'`, then `uim_get_sim_state` (expect `{}` or the card in an error
+   state), then `uim_power_on '{"uim_slot": "1"}'` and `uim_get_sim_state`
+   again. Note the `sim` events uqmid sent meanwhile and whether uqmid
+   powered the card on by itself after the power off.
+4. **Missing slot**: `uim_power_off` without `uim_slot` answers
+   `UIM-Slot not set. Use --uim-slot <slot> to set it.` and the SIM stays
+   on.
+5. **Logical channel**: only if the card has an application to select
+   (e.g. the USIM AID from `uim_get_sim_state`'s card, or one the owner
+   knows): `uim_open_logical_channel '{"uim_slot": "1", "value": "<aid>"}'`,
+   note `channel_id`, `sw1`, `sw2`; then `uim_send_apdu` with that
+   `uim_channel_id` and a harmless READ command, then
+   `uim_close_logical_channel`. Modems without these messages answer
+   `Not supported`; note which.
