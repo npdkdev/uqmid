@@ -62,7 +62,7 @@ SET_SOURCE_FILES_PROPERTIES(qmi-errors.c PROPERTIES GENERATED 1)
 ADD_CUSTOM_TARGET(gen-errors DEPENDS qmi-errors.c)
 ADD_CUSTOM_TARGET(gen-headers DEPENDS ${service_headers})
 
-INCLUDE_DIRECTORIES(common ${CMAKE_BINARY_DIR})
+INCLUDE_DIRECTORIES(common ${CMAKE_BINARY_DIR} ${ubox_include_dir})
 ADD_LIBRARY(qmigen ${service_sources})
 ADD_DEPENDENCIES(qmigen gen-headers gen-errors)
 
