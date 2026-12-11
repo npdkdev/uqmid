@@ -43,6 +43,7 @@
 #include "services.h"
 
 #include "modem.h"
+#include "cmd.h"
 #include "modem_fsm.h"
 #include "modem_tx.h"
 #include "osmocom/fsm.h"
@@ -184,6 +185,7 @@ modem_remove_cb(struct qmi_dev *dev, void *data)
 
 	osmo_fsm_inst_term(modem->fi, OSMO_FSM_TERM_REGULAR, modem);
 	uqmid_ubus_modem_destroy(modem);
+	uqmid_cmd_modem_gone(modem);
 
 	list_del(&modem->list);
 	talloc_free(modem);
