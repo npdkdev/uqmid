@@ -174,3 +174,26 @@ interface down, and put the profile back as step 2 showed it.
 9. **Refused**: `ubus call uqmid.modem.<name> uqmi '{"args":
    ["--start-network", "--apn", "x"]}'` answers `ok` false with the
    refusal and the session is not touched.
+
+## Phase 2: `wms`
+
+Use a SIM that can receive SMS. Do not send to real numbers other than your
+own; every step below sends at most one SMS, to the SIM in the modem.
+
+1. **List**: send one SMS to the SIM from another phone, then
+   `ubus call uqmid.modem.<name> wms_list_messages` and with
+   `'{"storage": "me"}'`. Note which storage has it; compare with
+   `uqmi -s -d /dev/cdc-wdm0 --list-messages` on a router without uqmid.
+2. **Read**: `wms_get_message '{"value": "<id>"}'` for that id. Expect
+   `sender`, `timestamp` and `text` as sent. List again and note whether the
+   modem marked it read (it drops out of the list).
+3. **Raw**: `wms_get_raw_message '{"value": "<id>"}'`: the PDU in hex.
+4. **Alphabets**: receive a text with accents or emoji (arrives as UCS-2,
+   `ucs-2` hex) and a long text (concatenated: `concat_*` fields on each
+   part). Note the fields.
+5. **Delete**: `wms_delete_message '{"value": "<id>"}'`, then read the same
+   id: the modem answers an error (note which).
+6. **Send to yourself**: `wms_send_message '{"value": "test",
+   "send_message_target": "<the SIM's own number>"}'`. Expect no error and
+   the SMS back on the SIM (step 1). Note any error and the operator.
+

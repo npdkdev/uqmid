@@ -22,6 +22,7 @@
 #include "qmi-message.h"
 
 #define MIN(a,b) (((a)<(b))?(a):(b))
+#define MAX(a,b) (((a)>(b))?(a):(b))
 #define CEILDIV(x,y) (((x) + (y) - 1) / (y))
 
 static struct qmi_wms_list_messages_request lmreq UQMI_CMD_STATE = {
@@ -155,9 +156,10 @@ pdu_decode_7bit_char(char *dest, int len, unsigned char c, bool *escape)
 		case 0x1B:
 			goto normal;
 		default:
-			/* invalid */
-			*(dest++) = conv_0x20[0x1B];
-			cur_len++;
+			/* invalid: the escape shows as a space (U+00A0), in UTF-8
+			 * (uqmi wrote a lone 0xa0 byte, which is not UTF-8) */
+			cur_len = put_unicode_char(dest, conv_0x20[0x1B]);
+			dest += cur_len;
 			goto normal;
 		}
 	}
@@ -212,7 +214,8 @@ pdu_decode_7bit_str(char *dest, const unsigned char *data, int data_len, int bit
 	return len;
 }
 
-static int decode_udh(const unsigned char *data)
+/* msg_end: the end of the message, never read past it (uqmi did) */
+static int decode_udh(const unsigned char *data, const unsigned char *msg_end)
 {
 	const unsigned char *end;
 	unsigned int type, len, udh_len;
@@ -221,6 +224,9 @@ static int decode_udh(const unsigned char *data)
 	end = data + udh_len;
 	while (data < end) {
 		const unsigned char *val;
+
+		if (data + 2 > msg_end)
+			break;
 
 		type = data[0];
 		len = data[1];
@@ -231,11 +237,15 @@ static int decode_udh(const unsigned char *data)
 
 		switch (type) {
 		case 0x00:
+			if (val + 3 > msg_end)
+				break;
 			blobmsg_add_u32(&status, "concat_ref", (uint32_t) val[0]);
 			blobmsg_add_u32(&status, "concat_part", (uint32_t) val[2]);
 			blobmsg_add_u32(&status, "concat_parts", (uint32_t) val[1]);
 			break;
 		case 0x08:
+			if (val + 4 > msg_end)
+				break;
 			blobmsg_add_u32(&status, "concat_ref", (uint32_t) (val[0] << 8 | val[1]));
 			blobmsg_add_u32(&status, "concat_part", (uint32_t) val[3]);
 			blobmsg_add_u32(&status, "concat_parts", (uint32_t) val[2]);
@@ -294,7 +304,9 @@ pdu_decode_address(char *str, unsigned char *data, int len)
 
 static void wms_decode_address(char *name, unsigned char *data, int len)
 {
-	char *str = blobmsg_alloc_string_buffer(&status, name, len * 2 + 2);
+	/* an alphanumeric address decodes to up to 2 bytes of UTF-8 for each
+	 * 7 bits (uqmi allocated len * 2 + 2 and wrote past it) */
+	char *str = blobmsg_alloc_string_buffer(&status, name, len * 3 + 3);
 	pdu_decode_address(str, data, len);
 	blobmsg_add_string_buffer(&status);
 }
@@ -302,6 +314,7 @@ static void wms_decode_address(char *name, unsigned char *data, int len)
 static void blobmsg_add_hex(struct blob_buf *buf, const char *name, unsigned const char *data, int len)
 {
 	char* str = blobmsg_alloc_string_buffer(buf, name, len * 2 + 1);
+	*str = 0;
 	for (int i = 0; i < len; i++) {
 		str += sprintf(str, "%02x", data[i]);
 	}
@@ -344,6 +357,9 @@ static void cmd_wms_get_message_cb(struct qmi_dev *qmi, struct qmi_request *req,
 	c = blobmsg_open_table(&status, NULL);
 	data = (unsigned char *) res.data.raw_message_data.raw_data;
 	end = data + res.data.raw_message_data.raw_data_n;
+
+	if (data >= end)
+		goto error;
 
 	cur_len = *(data++);
 	if (data + cur_len >= end)
@@ -421,13 +437,16 @@ static void cmd_wms_get_message_cb(struct qmi_dev *qmi, struct qmi_request *req,
 		data += 7;
 	}
 
+	if (data >= end)
+		goto error;
+
 	int message_len = *(data++);
 	int udh_len = 0;
 	int bit_offset = 0;
 
 	/* User Data Header */
 	if (first & 0x40) {
-		udh_len = decode_udh(data);
+		udh_len = decode_udh(data, end);
 		data += udh_len;
 		bit_offset = udh_len % 7;
 		}
@@ -439,17 +458,22 @@ static void cmd_wms_get_message_cb(struct qmi_dev *qmi, struct qmi_request *req,
 		case 0x00:
 			/* 7 bit GSM alphabet */
 			message_len = message_len - CEILDIV(udh_len * 8, 7);
-			message_len = MIN(message_len, CEILDIV((end - data) * 8, 7));
+			/* only septets that are there (uqmi rounded up and read
+			 * past the end); a header longer than the length: none */
+			message_len = MIN(message_len, (end - data) * 8 / 7);
+			message_len = MAX(message_len, 0);
 			decode_7bit_field("text", data, message_len, bit_offset);
 			break;
 		case 0x04:
 			/* 8 bit data */
 			message_len = MIN(message_len - udh_len, end - data);
+			message_len = MAX(message_len, 0);
 			blobmsg_add_hex(&status, "data", data, message_len);
 			break;
 		case 0x08:
 			/* 16 bit UCS-2 string */
 			message_len = MIN(message_len - udh_len, end - data);
+			message_len = MAX(message_len, 0);
 			blobmsg_add_hex(&status, "ucs-2", data, message_len);
 			break;
 		default:
@@ -492,7 +516,8 @@ static void cmd_wms_get_raw_message_cb(struct qmi_dev *qmi, struct qmi_request *
 
 	qmi_parse_wms_raw_read_response(msg, &res);
 	data = (unsigned char *) res.data.raw_message_data.raw_data;
-	str = blobmsg_alloc_string_buffer(&status, NULL, res.data.raw_message_data.raw_data_n * 3);
+	str = blobmsg_alloc_string_buffer(&status, NULL, res.data.raw_message_data.raw_data_n * 3 + 1);
+	*str = 0;
 	for (i = 0; i < res.data.raw_message_data.raw_data_n; i++) {
 		str += sprintf(str, &" %02x"[i ? 0 : 1], data[i]);
 	}
