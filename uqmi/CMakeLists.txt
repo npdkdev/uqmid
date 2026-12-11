@@ -1,6 +1,7 @@
 # uqmi: a client of uqmid over ubus (docs/ubus-api.md, "The uqmi client").
-# It keeps uqmi's command line but never opens the device: dev.c, run.c,
-# common/mbim.c and the command handlers are not linked. uqmid builds the
+# It keeps uqmi's command line but never opens the device: upstream's
+# dev.c and run.c are gone, and common/mbim.c and the command handlers
+# are not linked. uqmid builds the
 # handlers (uqmi/commands.c) itself, see uqmid/CMakeLists.txt.
 
 FIND_PATH(ubus_include_dir libubus.h)
