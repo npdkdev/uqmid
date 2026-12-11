@@ -110,17 +110,13 @@ static void req_finish(struct req_call *call, int status, const char *text)
 
 static void req_finish_qmi_error(struct req_call *call, int ret)
 {
-	switch (ret) {
-	case QMI_ERROR_TIMEOUT:
-		req_finish(call, UBUS_STATUS_TIMEOUT, uqmid_error_str(ret));
-		break;
-	case QMI_ERROR_DEVICE_GONE:
-		req_finish(call, UBUS_STATUS_CONNECTION_FAILED, uqmid_error_str(ret));
-		break;
-	default:
-		req_finish(call, UBUS_STATUS_UNKNOWN_ERROR, uqmid_error_str(ret));
-		break;
-	}
+	int status = UBUS_STATUS_UNKNOWN_ERROR;
+
+	if (ret == QMI_ERROR_TIMEOUT)
+		status = UBUS_STATUS_TIMEOUT;
+	else if (ret == QMI_ERROR_DEVICE_GONE)
+		status = UBUS_STATUS_CONNECTION_FAILED;
+	req_finish(call, status, uqmid_error_str(ret));
 }
 
 static void req_add_hex(const char *name, const uint8_t *data, unsigned int len)
