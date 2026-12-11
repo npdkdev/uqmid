@@ -50,6 +50,7 @@
 #include "qmi-message.h"
 #include "qmi-enums-uim.h"
 #include "services.h"
+#include "ubus.h"
 #include "utils.h"
 
 #include <talloc.h>
@@ -117,7 +118,7 @@ static void uim_get_slot_status_cb(struct qmi_service *service, struct qmi_reque
 
 	if (req->ret) {
 		modem_log(modem, LOGL_INFO, "Failed to get slot status. Returned %d/%s. Trying next card status",
-			  req->ret, qmi_get_error_str(req->ret));
+			  req->ret, uqmid_error_str(req->ret));
 		osmo_fsm_inst_dispatch(modem->sim.fi, SIM_EV_RX_UIM_GET_SLOT_FAILED, NULL);
 		return;
 	}
@@ -178,7 +179,7 @@ static void uim_get_card_status_cb(struct qmi_service *service, struct qmi_reque
 	bool found_card_state = false;
 
 	if (req->ret) {
-		modem_log(modem, LOGL_INFO, "Failed to get card status %d/%s.", req->ret, qmi_get_error_str(req->ret));
+		modem_log(modem, LOGL_INFO, "Failed to get card status %d/%s.", req->ret, uqmid_error_str(req->ret));
 		osmo_fsm_inst_dispatch(modem->sim.fi, SIM_EV_RX_UIM_FAILED, NULL);
 		return;
 	}
@@ -203,7 +204,7 @@ static void uim_get_card_status_cb(struct qmi_service *service, struct qmi_reque
 
 			modem_log(modem, LOGL_INFO, "Found valid card application type %x",
 				  res.data.card_status.cards[i].applications[j].type);
-			modem->sim.use_upin = res.data.card_status.cards[i].applications[i].upin_replaces_pin1;
+			modem->sim.use_upin = res.data.card_status.cards[i].applications[j].upin_replaces_pin1;
 
 			/* check if pin1 or upin is the correct method */
 			if (modem->sim.use_upin) {
@@ -212,9 +213,9 @@ static void uim_get_card_status_cb(struct qmi_service *service, struct qmi_reque
 				modem->sim.puk_retries = res.data.card_status.cards[i].upuk_retries;
 			} else {
 				modem->sim.state =
-					uim_pin_to_uqmi_state(res.data.card_status.cards[i].applications[i].pin1_state);
-				modem->sim.pin_retries = res.data.card_status.cards[i].applications[i].pin1_retries;
-				modem->sim.puk_retries = res.data.card_status.cards[i].applications[i].puk1_retries;
+					uim_pin_to_uqmi_state(res.data.card_status.cards[i].applications[j].pin1_state);
+				modem->sim.pin_retries = res.data.card_status.cards[i].applications[j].pin1_retries;
+				modem->sim.puk_retries = res.data.card_status.cards[i].applications[j].puk1_retries;
 			}
 
 			found = 1;
@@ -242,13 +243,14 @@ static void uim_read_imsi_cb(struct qmi_service *service, struct qmi_request *re
 
 	if (req->ret) {
 		modem_log(modem, LOGL_INFO, "Failed to read imsi. Qmi Ret %d/%s.", req->ret,
-			  qmi_get_error_str(req->ret));
+			  uqmid_error_str(req->ret));
 		osmo_fsm_inst_dispatch(modem->sim.fi, SIM_EV_RX_UIM_GET_IMSI_FAILED, NULL);
 		return;
 	}
 
-	struct qmi_uim_read_record_response res = {};
-	ret = qmi_parse_uim_read_record_response(msg, &res);
+	/* the request reads EF_IMSI as a transparent file */
+	struct qmi_uim_read_transparent_response res = {};
+	ret = qmi_parse_uim_read_transparent_response(msg, &res);
 	if (ret) {
 		modem_log(modem, LOGL_INFO, "Failed to read imsi. Decoder failed. %d", ret);
 		osmo_fsm_inst_dispatch(modem->sim.fi, SIM_EV_RX_UIM_GET_IMSI_FAILED, NULL);
@@ -263,14 +265,16 @@ static void uim_read_imsi_cb(struct qmi_service *service, struct qmi_request *re
 
 	if (!res.data.read_result_n) {
 		modem_log(modem, LOGL_INFO, "Failed to read imsi. No Read Data");
-		osmo_fsm_inst_dispatch(modem->sim.fi, SIM_EV_RX_FAILED, NULL);
+		osmo_fsm_inst_dispatch(modem->sim.fi, SIM_EV_RX_UIM_GET_IMSI_FAILED, NULL);
 		return;
 	}
 
 	// where to get a BCD decoder?
 	ret = uqmi_sim_decode_imsi(res.data.read_result, res.data.read_result_n, modem->imsi, sizeof(modem->imsi));
-	if (ret < 0)
+	if (ret < 0) {
 		osmo_fsm_inst_dispatch(modem->sim.fi, SIM_EV_RX_UIM_GET_IMSI_FAILED, NULL);
+		return;
+	}
 
 	osmo_fsm_inst_dispatch(modem->sim.fi, SIM_EV_RX_UIM_GET_IMSI_SUCCESS, NULL);
 }
@@ -318,6 +322,11 @@ static void sim_st_get_info(struct osmo_fsm_inst *fi, uint32_t event, void *_dat
 				osmo_fsm_inst_state_chg(fi, SIM_ST_FAIL_NO_SIM_PRESENT, 0, 0);
 		}
 		break;
+	case SIM_EV_RX_UIM_FAILED:
+		/* the card status could not be read at all */
+		modem_log(modem, LOGL_ERROR, "Can't read the SIM card status.");
+		osmo_fsm_inst_state_chg(fi, SIM_ST_FAILED, 0, 0);
+		break;
 	case SIM_EV_RX_UIM_CARD_STATUS_VALID:
 		/* We found a valid SIM card via card status */
 		if (uim && modem->sim.use_uim)
@@ -357,11 +366,11 @@ static void uim_verify_pin_cb(struct qmi_service *service, struct qmi_request *r
 	int ret = 0;
 
 	struct qmi_uim_verify_pin_response res = {};
-	ret = qmi_parse_uim_verify_pin_response(msg, &res);
+	ret = msg ? qmi_parse_uim_verify_pin_response(msg, &res) : -1;
 
 	if (req->ret) {
 		modem_log(modem, LOGL_INFO, "Failed to verify PIN. Qmi Ret %d/%s.", req->ret,
-			  qmi_get_error_str(req->ret));
+			  uqmid_error_str(req->ret));
 		if (!ret && res.set.retries_remaining) {
 			modem->sim.pin_retries = res.data.retries_remaining.verify_retries_left;
 			modem->sim.puk_retries = res.data.retries_remaining.unblock_retries_left;
@@ -419,9 +428,15 @@ static void sim_st_chv_pin_on_enter(struct osmo_fsm_inst *fi, uint32_t old_state
 
 static void sim_st_chv_pin(struct osmo_fsm_inst *fi, uint32_t event, void *data)
 {
+	struct modem *modem = fi->priv;
+
 	switch (event) {
-	case SIM_EV_RX_UIM_REFRESH:
 	case SIM_EV_RX_UIM_PIN_VERIFIED:
+		/* the PIN is right: it may be used again when the modem or the
+		 * SIM starts over. A wrong PIN is never tried twice. */
+		modem->sim.pin_tried = false;
+		/* fall through */
+	case SIM_EV_RX_UIM_REFRESH:
 		osmo_fsm_inst_state_chg(fi, SIM_ST_GET_INFO, SIM_DEFAULT_TIMEOUT_S, 0);
 		break;
 	case SIM_EV_RX_UIM_PIN_INVALID:
@@ -436,11 +451,11 @@ static void uim_unblock_pin_cb(struct qmi_service *service, struct qmi_request *
 	int ret = 0;
 
 	struct qmi_uim_unblock_pin_response res = {};
-	ret = qmi_parse_uim_unblock_pin_response(msg, &res);
+	ret = msg ? qmi_parse_uim_unblock_pin_response(msg, &res) : -1;
 
 	if (req->ret) {
 		modem_log(modem, LOGL_INFO, "Failed to unblock PIN by PUK. Qmi Ret %d/%s.", req->ret,
-			  qmi_get_error_str(req->ret));
+			  uqmid_error_str(req->ret));
 		if (!ret && res.set.retries_remaining) {
 			modem->sim.pin_retries = res.data.retries_remaining.verify_retries_left;
 			modem->sim.puk_retries = res.data.retries_remaining.unblock_retries_left;
@@ -501,11 +516,12 @@ static void sim_st_chv_puk(struct osmo_fsm_inst *fi, uint32_t event, void *data)
 {
 	switch (event) {
 	case SIM_EV_RX_UIM_REFRESH:
-	case SIM_EV_RX_UIM_PIN_VERIFIED:
+	case SIM_EV_RX_UIM_PUK_VERIFIED:
+		/* the card status says whether the new PIN is in use */
 		osmo_fsm_inst_state_chg(fi, SIM_ST_GET_INFO, SIM_DEFAULT_TIMEOUT_S, 0);
 		break;
-	case SIM_EV_RX_UIM_PIN_INVALID:
-		osmo_fsm_inst_state_chg(fi, SIM_ST_FAIL_PIN_REQUIRED, SIM_DEFAULT_TIMEOUT_S, 0);
+	case SIM_EV_RX_UIM_PUK_INVALID:
+		osmo_fsm_inst_state_chg(fi, SIM_ST_FAIL_PUK_REQUIRED, SIM_DEFAULT_TIMEOUT_S, 0);
 		break;
 	}
 }
@@ -521,12 +537,26 @@ static void sim_st_ready(struct osmo_fsm_inst *fi, uint32_t event, void *data)
 {
 }
 
+/* configure gave a new PIN or PUK: read the card again and use it */
 static void sim_st_fail_pin_required(struct osmo_fsm_inst *fi, uint32_t event, void *data)
 {
+	struct modem *modem = fi->priv;
+
+	if (event != SIM_EV_REQ_CONFIGURED)
+		return;
+	modem->sim.pin_tried = false;
+	osmo_fsm_inst_state_chg(fi, SIM_ST_GET_INFO, SIM_DEFAULT_TIMEOUT_S, 0);
 }
 
 static void sim_st_fail_puk_required(struct osmo_fsm_inst *fi, uint32_t event, void *data)
 {
+	struct modem *modem = fi->priv;
+
+	if (event != SIM_EV_REQ_CONFIGURED)
+		return;
+	modem->sim.pin_tried = false;
+	modem->sim.puk_tried = false;
+	osmo_fsm_inst_state_chg(fi, SIM_ST_GET_INFO, SIM_DEFAULT_TIMEOUT_S, 0);
 }
 
 static void sim_st_fail_no_sim_present(struct osmo_fsm_inst *fi, uint32_t event, void *data)
@@ -574,9 +604,17 @@ static int sim_fsm_timer_cb(struct osmo_fsm_inst *fi)
 
 static void sim_fsm_allstate_action(struct osmo_fsm_inst *fi, uint32_t event, void *data)
 {
+	struct modem *modem = fi->priv;
+
 	switch (event) {
 	case SIM_EV_REQ_DESTROY:
 		osmo_fsm_inst_state_chg(fi, SIM_ST_DESTROY, 0, 0);
+		break;
+	case SIM_EV_REQ_RESET:
+		if (fi->state == SIM_ST_DESTROY || fi->state == SIM_ST_IDLE)
+			break;
+		modem->sim.state = UQMI_SIM_UNKNOWN;
+		osmo_fsm_inst_state_chg(fi, SIM_ST_IDLE, 0, 0);
 		break;
 	}
 }
@@ -585,6 +623,7 @@ static const struct value_string sim_event_names[] = {
 	{ SIM_EV_REQ_START,			"REQ_START" },
 	{ SIM_EV_REQ_CONFIGURED,		"REQ_CONFIGURED" },
 	{ SIM_EV_REQ_DESTROY,		"REQ_DESTROY" },
+	{ SIM_EV_REQ_RESET,		"REQ_RESET" },
 	{ SIM_EV_RX_UIM_FAILED,		"RX_UIM_FAILED" },
 	{ SIM_EV_RX_UIM_GET_SLOT_FAILED,	"RX_UIM_GET_SLOT_FAILED" },
 	{ SIM_EV_RX_UIM_NO_UIM_FOUND,	"RX_UIM_NO_UIM_FOUND" },
@@ -609,7 +648,7 @@ static const struct osmo_fsm_state sim_states[] = {
 	},
 	[SIM_ST_WAIT_UIM_PRESENT] = {
 		.in_event_mask = 0,
-		.out_state_mask = S(SIM_ST_DESTROY) | S(SIM_ST_GET_INFO),
+		.out_state_mask = S(SIM_ST_IDLE) | S(SIM_ST_DESTROY) | S(SIM_ST_GET_INFO),
 		.name = "WAIT UIM PRESENT",
 		.action = sim_st_wait_uim_present,
 	},
@@ -619,11 +658,14 @@ static const struct osmo_fsm_state sim_states[] = {
 				 S(SIM_EV_RX_UIM_NO_UIM_FOUND) |
 				 S(SIM_EV_RX_UIM_CARD_STATUS_VALID) |
 				 S(SIM_EV_RX_UIM_GET_IMSI_SUCCESS) |
-				 S(SIM_EV_RX_UIM_GET_IMSI_FAILED),
-		.out_state_mask = S(SIM_ST_READY) |
+				 S(SIM_EV_RX_UIM_GET_IMSI_FAILED) |
+				 S(SIM_EV_RX_UIM_FAILED),
+		.out_state_mask = S(SIM_ST_IDLE) |
+				  S(SIM_ST_READY) |
 				  S(SIM_ST_CHV_PIN) |
 				  S(SIM_ST_CHV_PUK) |
 				  S(SIM_ST_FAIL_NO_SIM_PRESENT) |
+				  S(SIM_ST_FAILED) |
 				  S(SIM_ST_DESTROY),
 		.name = "GET_INFO",
 		.onenter = sim_st_get_info_on_enter,
@@ -631,46 +673,48 @@ static const struct osmo_fsm_state sim_states[] = {
 	},
 	[SIM_ST_READY] = {
 		.in_event_mask = 0,
-		.out_state_mask = S(SIM_ST_DESTROY) | S(SIM_ST_GET_INFO),
+		.out_state_mask = S(SIM_ST_IDLE) | S(SIM_ST_DESTROY) | S(SIM_ST_GET_INFO),
 		.name = "READY",
 		.onenter = sim_st_ready_on_enter,
 		.action = sim_st_ready,
 	},
 	[SIM_ST_CHV_PIN] = {
-		.in_event_mask = 0,
-		.out_state_mask = S(SIM_ST_DESTROY) | S(SIM_ST_CHV_PUK) | S(SIM_ST_GET_INFO),
+		.in_event_mask = S(SIM_EV_RX_UIM_PIN_VERIFIED) | S(SIM_EV_RX_UIM_PIN_INVALID) | S(SIM_EV_RX_UIM_REFRESH),
+		.out_state_mask = S(SIM_ST_IDLE) | S(SIM_ST_DESTROY) | S(SIM_ST_CHV_PUK) | S(SIM_ST_GET_INFO)
+				  | S(SIM_ST_FAIL_PIN_REQUIRED),
 		.name = "CHV_PIN",
 		.onenter = sim_st_chv_pin_on_enter,
 		.action = sim_st_chv_pin,
 	},
 	[SIM_ST_CHV_PUK] = {
-		.in_event_mask = 0,
-		.out_state_mask = S(SIM_ST_DESTROY) | S(SIM_ST_CHV_PIN) | S(SIM_ST_GET_INFO),
-		.name = "CHV_PIN",
+		.in_event_mask = S(SIM_EV_RX_UIM_PUK_VERIFIED) | S(SIM_EV_RX_UIM_PUK_INVALID) | S(SIM_EV_RX_UIM_REFRESH),
+		.out_state_mask = S(SIM_ST_IDLE) | S(SIM_ST_DESTROY) | S(SIM_ST_CHV_PIN) | S(SIM_ST_GET_INFO)
+				  | S(SIM_ST_FAIL_PUK_REQUIRED),
+		.name = "CHV_PUK",
 		.onenter = sim_st_chv_puk_on_enter,
 		.action = sim_st_chv_puk,
 	},
 	[SIM_ST_FAIL_PIN_REQUIRED] = {
-		.in_event_mask = 0,
-		.out_state_mask = S(SIM_ST_DESTROY) | S(SIM_ST_GET_INFO),
+		.in_event_mask = S(SIM_EV_REQ_CONFIGURED),
+		.out_state_mask = S(SIM_ST_IDLE) | S(SIM_ST_DESTROY) | S(SIM_ST_GET_INFO),
 		.name = "FAIL_PIN_REQUIRED",
 		.action = sim_st_fail_pin_required,
 	},
 	[SIM_ST_FAIL_PUK_REQUIRED] = {
-		.in_event_mask = 0,
-		.out_state_mask = S(SIM_ST_DESTROY) | S(SIM_ST_GET_INFO),
+		.in_event_mask = S(SIM_EV_REQ_CONFIGURED),
+		.out_state_mask = S(SIM_ST_IDLE) | S(SIM_ST_DESTROY) | S(SIM_ST_GET_INFO),
 		.name = "FAIL_PUK_REQUIRED",
 		.action = sim_st_fail_puk_required,
 	},
 	[SIM_ST_FAIL_NO_SIM_PRESENT] = {
 		.in_event_mask = 0,
-		.out_state_mask = S(SIM_ST_DESTROY) | S(SIM_ST_GET_INFO),
+		.out_state_mask = S(SIM_ST_IDLE) | S(SIM_ST_DESTROY) | S(SIM_ST_GET_INFO),
 		.name = "NO_SIM_PRESENT",
 		.action = sim_st_fail_no_sim_present,
 	},
 	[SIM_ST_FAILED] = {
 		.in_event_mask = 0,
-		.out_state_mask = S(SIM_ST_DESTROY) | S(SIM_ST_GET_INFO),
+		.out_state_mask = S(SIM_ST_IDLE) | S(SIM_ST_DESTROY) | S(SIM_ST_GET_INFO),
 		.name = "FAILED",
 		.action = sim_st_failed,
 	},
@@ -683,12 +727,44 @@ static const struct osmo_fsm_state sim_states[] = {
 	},
 };
 
+/* the state the sim event reports, NULL for states on the way */
+static const char *sim_event_state(uint32_t state)
+{
+	switch (state) {
+	case SIM_ST_READY:
+		return "ready";
+	case SIM_ST_CHV_PIN:
+	case SIM_ST_FAIL_PIN_REQUIRED:
+		return "pin_required";
+	case SIM_ST_CHV_PUK:
+	case SIM_ST_FAIL_PUK_REQUIRED:
+	case SIM_ST_NO_PIN_TRIES_LEFT:
+		return "puk_required";
+	case SIM_ST_FAIL_NO_SIM_PRESENT:
+		return "absent";
+	case SIM_ST_FAILED:
+		return "error";
+	default:
+		return NULL;
+	}
+}
+
+static void sim_fsm_state_chg_cb(struct osmo_fsm_inst *fi, uint32_t old_state)
+{
+	struct modem *modem = fi->priv;
+	const char *state = sim_event_state(fi->state);
+
+	if (state && state != sim_event_state(old_state))
+		uqmid_ubus_sim_event(modem, state);
+}
+
 static struct osmo_fsm sim_fsm = {
 	.name = "SIM",
 	.states = sim_states,
 	.num_states = ARRAY_SIZE(sim_states),
-	.allstate_event_mask = S(SIM_EV_REQ_DESTROY),
+	.allstate_event_mask = S(SIM_EV_REQ_DESTROY) | S(SIM_EV_REQ_RESET),
 	.allstate_action = sim_fsm_allstate_action,
+	.state_chg_cb = sim_fsm_state_chg_cb,
 	.timer_cb = sim_fsm_timer_cb,
 	.event_names = sim_event_names,
 	.pre_term = NULL,

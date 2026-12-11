@@ -25,6 +25,7 @@
 #include "sim.h"
 #include <libubus.h>
 #include <netinet/in.h>
+#include <time.h>
 
 #define PATH_LEN 128
 
@@ -38,6 +39,35 @@ struct modem_config {
 	char *puk;
 	bool roaming;
 	uint8_t pdp_type;
+	/* reconnect with backoff when the network drops the session */
+	bool autoconnect;
+	/* 0: keep the MTU the modem reports */
+	uint32_t mtu;
+};
+
+enum modem_bearer_family {
+	MODEM_BEARER_IPV4,
+	MODEM_BEARER_IPV6,
+	__MODEM_BEARER_MAX
+};
+
+struct modem_bearer {
+	/* the configured pdptype asks for this family */
+	bool wanted;
+	/* start network gave a packet data handle */
+	bool up;
+	/* restarting a session the WDS client still had */
+	bool restart;
+	/* QMI error of the last start network, 0 on success */
+	int start_err;
+	uint32_t handle;
+	/* from get current settings; ss_family is 0 until they arrived */
+	struct sockaddr_storage addr;
+	uint8_t prefix;
+	struct sockaddr_storage gateway;
+	struct sockaddr_storage dns1;
+	struct sockaddr_storage dns2;
+	uint32_t mtu;
 };
 
 struct wwan_conf {
@@ -98,21 +128,21 @@ struct modem {
 		char *error;
 	} state;
 
-	/* TODO: add multiple bearer support later */
-	struct {
-		/* The QMI internal handle */
-		uint32_t packet_data_handle;
-		/* either ipv4, ipv6, ipv46 */
-		int pdp_type;
-		/* valid v4_addr and ipv46 */
-		struct sockaddr_in v4_addr;
-		struct sockaddr_in v4_netmask;
-		struct sockaddr_in v4_gateway;
-		/* valid v6 and ipv46 */
-		struct sockaddr_in6 v6;
-		struct sockaddr_storage dns1;
-		struct sockaddr_storage dns2;
-	} brearer;
+	/* one data session per IP family, see docs/ubus-api.md */
+	struct modem_bearer bearer[__MODEM_BEARER_MAX];
+	/* when the session came up, for status' uptime */
+	time_t session_start;
+	/* start network answers LIVE waits for */
+	unsigned int starts_pending;
+	/* stop network answers down waits for */
+	unsigned int stops_pending;
+
+	/* the protocol handler asked for a data session (up), see docs/ubus-api.md */
+	bool want_up;
+	/* seconds to wait before the next reconnect, doubles up to a limit */
+	unsigned int backoff;
+	/* a reconnect timer runs in REGISTERED */
+	bool reconnect_pending;
 
 	struct {
 		/*! sim_fsm instance */
@@ -131,7 +161,11 @@ struct modem {
 		int puk_retries;
 	} sim;
 
+	/* NULL while the device is gone */
 	struct qmi_dev *qmi;
+
+	/* last QMI error text or uqmid reason, see docs/ubus-api.md */
+	char *last_error;
 
 	struct list_head list;
 	struct ubus_object ubus;
@@ -140,10 +174,18 @@ struct modem {
 	struct osmo_fsm_inst *fi;
 };
 
+extern struct list_head uqmid_modems;
+
 int uqmid_modem_add(const char *name, const char *device, bool qmi_over_mbim);
+int uqmid_modem_reachable(struct modem *modem);
+int uqmid_modem_up(struct modem *modem);
+int uqmid_modem_down(struct modem *modem);
+int uqmid_modem_open(struct modem *modem);
+void uqmid_modem_close(struct modem *modem);
+void uqmid_modem_set_last_error(struct modem *modem, const char *error);
 int uqmid_modem_remove(struct modem *modem);
 int uqmid_modem_start(struct modem *modem);
-int uqmid_modem_configured(struct modem *modem);
+int uqmid_modem_configured(struct modem *modem, bool new_secret);
 void uqmid_modem_set_error(struct modem *modem, const char *error);
 
 typedef void (*uqmid_modem_get_opmode_cb)(void *data, int opmode_err, int opmode);

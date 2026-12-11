@@ -33,14 +33,22 @@
 #include "uqmid.h"
 #include "ubus.h"
 
+bool uqmid_test_mode = false;
+
 static const struct option uqmid_getopt[] = {
+	{ "ubus-socket", required_argument, NULL, 's' },
+	{ "test-mode", no_argument, NULL, 'T' },
+	{ "help", no_argument, NULL, 'h' },
 	{ NULL, 0, NULL, 0 }
 };
-#undef __uqmi_command
 
 static int usage(const char *progname)
 {
-	fprintf(stderr, "Usage: %s <options|actions>\n"
+	fprintf(stderr, "Usage: %s [options]\n"
+		"Options:\n"
+		"  --ubus-socket, -s PATH:  connect to the ubus socket at PATH\n"
+		"  --test-mode, -T:         test only: never touch sysfs or network\n"
+		"                           interfaces (used with a fake QMI device)\n"
 		"\n", progname);
 	return 1;
 }
@@ -52,24 +60,29 @@ static void handle_exit_signal(int signal)
 
 int main(int argc, char **argv)
 {
+	const char *ubus_socket = NULL;
 	int ch, ret;
 
-	uloop_init();
-	signal(SIGINT, handle_exit_signal);
-	signal(SIGTERM, handle_exit_signal);
-
-	while ((ch = getopt_long(argc, argv, "d:", uqmid_getopt, NULL)) != -1) {
+	while ((ch = getopt_long(argc, argv, "s:Th", uqmid_getopt, NULL)) != -1) {
 		switch(ch) {
+		case 's':
+			ubus_socket = optarg;
+			break;
+		case 'T':
+			uqmid_test_mode = true;
+			break;
 		default:
 			return usage(argv[0]);
 		}
 	}
 
 	uloop_init();
-	/* TODO: add option for the ubus path */
-	ret = uqmid_ubus_init(NULL);
+	signal(SIGINT, handle_exit_signal);
+	signal(SIGTERM, handle_exit_signal);
+
+	ret = uqmid_ubus_init(ubus_socket);
 	if (ret) {
-		fprintf(stderr, "Failed to connect");
+		fprintf(stderr, "Failed to connect to ubus\n");
 		exit(1);
 	}
 

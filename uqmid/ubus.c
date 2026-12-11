@@ -14,6 +14,8 @@
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
  */
+#include <ctype.h>
+#include <errno.h>
 #include "gsmtap_util.h"
 #include "osmocom/fsm.h"
 #include "qmi-enums-wds.h"
@@ -28,6 +30,7 @@
 #include "uqmid.h"
 #include "logging.h"
 #include "modem.h"
+#include "modem_fsm.h"
 #include "utils.h"
 
 #include "ubus.h"
@@ -210,10 +213,82 @@ void uqmid_ubus_modem_destroy(struct modem *modem)
 	ubus_remove_object(ubus_ctx, &modem->ubus);
 }
 
-/** inform ubus subscribers of a state change of a modem */
-void uqmid_ubus_modem_notify_change(struct modem *modem, int event)
+/* "LIVE" -> "live": the state strings of docs/ubus-api.md */
+const char *uqmid_state_str(const char *fsm_name, char *buf, size_t len)
 {
-	/* TODO: */
+	size_t i;
+
+	for (i = 0; fsm_name[i] && i + 1 < len; i++)
+		buf[i] = tolower((unsigned char) fsm_name[i]);
+	buf[i] = '\0';
+
+	return buf;
+}
+
+static struct blob_buf ev;
+
+/** send the uqmid.modem.<name>.state event (docs/ubus-api.md, Events) */
+void uqmid_ubus_modem_state_event(struct modem *modem, const char *previous)
+{
+	char state[32], prev[32];
+	char *event;
+
+	if (!ubus_ctx || !modem->ubus.name)
+		return;
+
+	event = talloc_asprintf(modem, "%s.state", modem->ubus.name);
+	if (!event)
+		return;
+
+	/* own buffer: a state change can happen while a method builds its
+	 * reply in b */
+	blob_buf_init(&ev, 0);
+	blobmsg_add_string(&ev, "name", modem->name);
+	blobmsg_add_string(&ev, "state", uqmid_state_str(osmo_fsm_inst_state_name(modem->fi), state, sizeof(state)));
+	blobmsg_add_string(&ev, "previous", uqmid_state_str(previous, prev, sizeof(prev)));
+	blobmsg_add_string(&ev, "reason", modem->last_error ? modem->last_error : "");
+	ubus_send_event(ubus_ctx, event, ev.head);
+	talloc_free(event);
+}
+
+void uqmid_ubus_packet_service_event(struct modem *modem, bool connected, int ip_family, int reason)
+{
+	char *event;
+
+	if (!ubus_ctx || !modem->ubus.name)
+		return;
+
+	event = talloc_asprintf(modem, "%s.packet_service", modem->ubus.name);
+	if (!event)
+		return;
+
+	blob_buf_init(&ev, 0);
+	blobmsg_add_string(&ev, "name", modem->name);
+	blobmsg_add_u8(&ev, "connected", connected);
+	blobmsg_add_string(&ev, "family", ip_family == 6 ? "ipv6" : "ipv4");
+	blobmsg_add_u32(&ev, "reason", reason);
+	ubus_send_event(ubus_ctx, event, ev.head);
+	talloc_free(event);
+}
+
+void uqmid_ubus_sim_event(struct modem *modem, const char *state)
+{
+	char *event;
+
+	if (!ubus_ctx || !modem->ubus.name)
+		return;
+
+	event = talloc_asprintf(modem, "%s.sim", modem->ubus.name);
+	if (!event)
+		return;
+
+	blob_buf_init(&ev, 0);
+	blobmsg_add_string(&ev, "name", modem->name);
+	blobmsg_add_string(&ev, "state", state);
+	blobmsg_add_u32(&ev, "pin_retries", modem->sim.pin_retries);
+	blobmsg_add_u32(&ev, "puk_retries", modem->sim.puk_retries);
+	ubus_send_event(ubus_ctx, event, ev.head);
+	talloc_free(event);
 }
 
 static void uqmid_ubus_reconnect_timer(struct uloop_timeout *timeout)
@@ -238,6 +313,28 @@ static void uqmid_ubus_connection_lost(struct ubus_context *ctx)
 	uqmid_ubus_reconnect_timer(NULL);
 }
 
+static int list_modems(struct ubus_context *ctx, struct ubus_object *obj, struct ubus_request_data *req,
+		       const char *method, struct blob_attr *msg)
+{
+	struct modem *modem;
+	char state[32];
+	void *array, *table;
+
+	blob_buf_init(&b, 0);
+	array = blobmsg_open_array(&b, "modems");
+	list_for_each_entry(modem, &uqmid_modems, list) {
+		table = blobmsg_open_table(&b, NULL);
+		blobmsg_add_string(&b, "name", modem->name);
+		blobmsg_add_string(&b, "device", modem->device);
+		blobmsg_add_string(&b, "state", uqmid_state_str(osmo_fsm_inst_state_name(modem->fi), state, sizeof(state)));
+		blobmsg_close_table(&b, table);
+	}
+	blobmsg_close_array(&b, array);
+
+	ubus_send_reply(ctx, req, b.head);
+	return UBUS_STATUS_OK;
+}
+
 static struct ubus_method main_object_methods[] = {
 	{ .name = "restart", .handler = uqmid_handle_restart },
 	{ .name = "reload", .handler = uqmid_handle_reload },
@@ -245,6 +342,7 @@ static struct ubus_method main_object_methods[] = {
 	{ .name = "disable_gsmtap", .handler = disable_gsmtap_policy },
 	UBUS_METHOD("add_modem", add_modem, add_modem_policy),
 	UBUS_METHOD("remove_modem", remove_modem, remove_modem_policy),
+	UBUS_METHOD_NOARG("list", list_modems),
 };
 
 static struct ubus_object_type main_object_type = UBUS_OBJECT_TYPE("uqmid", main_object_methods);
@@ -272,81 +370,213 @@ static int modem_remove(struct ubus_context *ctx, struct ubus_object *obj, struc
 	return UBUS_STATUS_OK;
 }
 
-enum { CFG_APN, CFG_PIN, CFG_PUK, CFG_ROAMING, CFG_USERNAME, CFG_PASSWORD, __CFG_MAX };
+enum { CFG_APN, CFG_PIN, CFG_PINCODE, CFG_PUK, CFG_ROAMING, CFG_USERNAME, CFG_PASSWORD,
+       CFG_PDPTYPE, CFG_AUTOCONNECT, CFG_MTU, __CFG_MAX };
 
-/** ubus call modem_configure{apn: internet, pin: 2342, roaming: false}` */
+/** ubus call uqmid.modem.<name> configure '{"apn": "internet", "pin": "2342", "roaming": false}' */
 static const struct blobmsg_policy modem_configure_policy[__CFG_MAX] = {
 	[CFG_APN] = { .name = "apn", .type = BLOBMSG_TYPE_STRING },
 	[CFG_PIN] = { .name = "pin", .type = BLOBMSG_TYPE_STRING },
+	[CFG_PINCODE] = { .name = "pincode", .type = BLOBMSG_TYPE_STRING },
 	[CFG_PUK] = { .name = "puk", .type = BLOBMSG_TYPE_STRING },
 	[CFG_ROAMING] = { .name = "roaming", .type = BLOBMSG_TYPE_BOOL },
 	[CFG_USERNAME] = { .name = "username", .type = BLOBMSG_TYPE_STRING },
 	[CFG_PASSWORD] = { .name = "password", .type = BLOBMSG_TYPE_STRING },
+	[CFG_PDPTYPE] = { .name = "pdptype", .type = BLOBMSG_TYPE_STRING },
+	[CFG_AUTOCONNECT] = { .name = "autoconnect", .type = BLOBMSG_TYPE_BOOL },
+	[CFG_MTU] = { .name = "mtu", .type = BLOBMSG_TYPE_INT32 },
 };
+
+/* a missing value keeps the old one, an empty string clears it */
+static void config_set_string(struct modem *modem, char **field, struct blob_attr *attr)
+{
+	const char *value;
+
+	if (!attr)
+		return;
+
+	TALLOC_FREE(*field);
+	value = blobmsg_get_string(attr);
+	if (value && *value)
+		*field = talloc_strdup(modem, value);
+}
+
+static int config_pdp_type(const char *value, uint8_t *pdp_type)
+{
+	if (!*value || !strcmp(value, "ipv4"))
+		*pdp_type = QMI_WDS_PDP_TYPE_IPV4;
+	else if (!strcmp(value, "ipv6"))
+		*pdp_type = QMI_WDS_PDP_TYPE_IPV6;
+	else if (!strcmp(value, "ipv4v6"))
+		*pdp_type = QMI_WDS_PDP_TYPE_IPV4_OR_IPV6;
+	else
+		return -EINVAL;
+
+	return 0;
+}
 
 static int modem_configure(struct ubus_context *ctx, struct ubus_object *obj, struct ubus_request_data *req,
 			   const char *method, struct blob_attr *msg)
 {
 	struct modem *modem = container_of(obj, struct modem, ubus);
 	struct blob_attr *tb[__CFG_MAX];
-	char *value;
-	int ret;
+	uint8_t pdp_type = modem->config.pdp_type;
 
-	/* prevent mixing previous configure calls */
-	memset(&modem->config, 0, sizeof(struct modem_config));
 	blobmsg_parse(modem_configure_policy, __CFG_MAX, tb, blob_data(msg), blob_len(msg));
-	if (tb[CFG_APN]) {
-		TALLOC_FREE(modem->config.apn);
-		value = blobmsg_get_string(tb[CFG_APN]);
-		if (value && strlen(value))
-			modem->config.apn = talloc_strdup(modem, blobmsg_get_string(tb[CFG_APN]));
-	}
 
-	if (tb[CFG_PIN]) {
-		TALLOC_FREE(modem->config.pin);
-		value = blobmsg_get_string(tb[CFG_PIN]);
-		if (value && strlen(value))
-			modem->config.pin = talloc_strdup(modem, blobmsg_get_string(tb[CFG_PIN]));
-	}
+	/* check everything before changing anything */
+	if (tb[CFG_PDPTYPE] && config_pdp_type(blobmsg_get_string(tb[CFG_PDPTYPE]), &pdp_type))
+		return UBUS_STATUS_INVALID_ARGUMENT;
+	if (tb[CFG_MTU] && (blobmsg_get_u32(tb[CFG_MTU]) > 65535))
+		return UBUS_STATUS_INVALID_ARGUMENT;
 
-	if (tb[CFG_PUK]) {
-		TALLOC_FREE(modem->config.puk);
-		value = blobmsg_get_string(tb[CFG_PUK]);
-		if (value && strlen(value))
-			modem->config.puk = talloc_strdup(modem, blobmsg_get_string(tb[CFG_PUK]));
-	}
+	config_set_string(modem, &modem->config.apn, tb[CFG_APN]);
+	config_set_string(modem, &modem->config.pin, tb[CFG_PINCODE]);
+	config_set_string(modem, &modem->config.pin, tb[CFG_PIN]);
+	config_set_string(modem, &modem->config.puk, tb[CFG_PUK]);
+	config_set_string(modem, &modem->config.username, tb[CFG_USERNAME]);
+	config_set_string(modem, &modem->config.password, tb[CFG_PASSWORD]);
 
-	if (tb[CFG_ROAMING]) {
+	if (tb[CFG_ROAMING])
 		modem->config.roaming = blobmsg_get_bool(tb[CFG_ROAMING]);
-	}
+	if (tb[CFG_AUTOCONNECT])
+		modem->config.autoconnect = blobmsg_get_bool(tb[CFG_AUTOCONNECT]);
+	if (tb[CFG_MTU])
+		modem->config.mtu = blobmsg_get_u32(tb[CFG_MTU]);
+	modem->config.pdp_type = pdp_type;
 
-	if (tb[CFG_USERNAME]) {
-		TALLOC_FREE(modem->config.username);
-		value = blobmsg_get_string(tb[CFG_USERNAME]);
-		if (value && strlen(value))
-			modem->config.username = talloc_strdup(modem, blobmsg_get_string(tb[CFG_USERNAME]));
-	}
-
-	if (tb[CFG_PASSWORD]) {
-		TALLOC_FREE(modem->config.password);
-		value = blobmsg_get_string(tb[CFG_PASSWORD]);
-		if (value && strlen(value))
-			modem->config.password = talloc_strdup(modem, blobmsg_get_string(tb[CFG_PASSWORD]));
-	}
-
-	modem->config.pdp_type = QMI_WDS_PDP_TYPE_IPV4;
-	modem->config.configured = true;
-
-	ret = uqmid_modem_configured(modem);
-	if (ret)
+	if (uqmid_modem_configured(modem, (modem->config.pin && (tb[CFG_PIN] || tb[CFG_PINCODE])) ||
+					  (modem->config.puk && tb[CFG_PUK])))
 		return UBUS_STATUS_UNKNOWN_ERROR;
 
+	return UBUS_STATUS_OK;
+}
+
+static int modem_up(struct ubus_context *ctx, struct ubus_object *obj, struct ubus_request_data *req,
+		    const char *method, struct blob_attr *msg)
+{
+	struct modem *modem = container_of(obj, struct modem, ubus);
+
+	switch (uqmid_modem_up(modem)) {
+	case 0:
+		return UBUS_STATUS_OK;
+	case -ENODEV:
+		return UBUS_STATUS_CONNECTION_FAILED;
+	case -EINVAL:
+		return UBUS_STATUS_INVALID_ARGUMENT;
+	default:
+		return UBUS_STATUS_UNKNOWN_ERROR;
+	}
+}
+
+static int modem_down(struct ubus_context *ctx, struct ubus_object *obj, struct ubus_request_data *req,
+		      const char *method, struct blob_attr *msg)
+{
+	struct modem *modem = container_of(obj, struct modem, ubus);
+
+	if (uqmid_modem_down(modem))
+		return UBUS_STATUS_UNKNOWN_ERROR;
+
+	return UBUS_STATUS_OK;
+}
+
+static const char *sockaddr_str(const struct sockaddr_storage *ss, char *buf, size_t len)
+{
+	const void *addr;
+
+	switch (ss->ss_family) {
+	case AF_INET:
+		addr = &((const struct sockaddr_in *)ss)->sin_addr;
+		break;
+	case AF_INET6:
+		addr = &((const struct sockaddr_in6 *)ss)->sin6_addr;
+		break;
+	default:
+		return NULL;
+	}
+
+	return inet_ntop(ss->ss_family, addr, buf, len);
+}
+
+/* a bearer counts as connected once its addresses arrived */
+static bool bearer_connected(struct modem *modem, int idx)
+{
+	return modem->fi->state == MODEM_ST_LIVE && modem->bearer[idx].up && modem->bearer[idx].addr.ss_family;
+}
+
+static void blob_add_bearer(struct blob_buf *blob, struct modem *modem, int idx, const char *name)
+{
+	struct modem_bearer *bearer = &modem->bearer[idx];
+	char buf[INET6_ADDRSTRLEN];
+	void *table, *array;
+	uint32_t mtu = modem->config.mtu ? modem->config.mtu : bearer->mtu;
+
+	table = blobmsg_open_table(blob, name);
+	blobmsg_add_string(blob, "address", sockaddr_str(&bearer->addr, buf, sizeof(buf)));
+	blobmsg_add_u32(blob, "prefix", bearer->prefix);
+	if (sockaddr_str(&bearer->gateway, buf, sizeof(buf)))
+		blobmsg_add_string(blob, "gateway", buf);
+	array = blobmsg_open_array(blob, "dns");
+	if (sockaddr_str(&bearer->dns1, buf, sizeof(buf)))
+		blobmsg_add_string(blob, NULL, buf);
+	if (sockaddr_str(&bearer->dns2, buf, sizeof(buf)))
+		blobmsg_add_string(blob, NULL, buf);
+	blobmsg_close_array(blob, array);
+	if (mtu)
+		blobmsg_add_u32(blob, "mtu", mtu);
+	blobmsg_close_table(blob, table);
+}
+
+static int modem_status(struct ubus_context *ctx, struct ubus_object *obj, struct ubus_request_data *req,
+			const char *method, struct blob_attr *msg)
+{
+	struct modem *modem = container_of(obj, struct modem, ubus);
+	bool v4 = bearer_connected(modem, MODEM_BEARER_IPV4);
+	bool v6 = bearer_connected(modem, MODEM_BEARER_IPV6);
+	char state[32];
+
+	blob_buf_init(&b, 0);
+	blobmsg_add_string(&b, "name", modem->name);
+	blobmsg_add_string(&b, "state", uqmid_state_str(osmo_fsm_inst_state_name(modem->fi), state, sizeof(state)));
+	blobmsg_add_u8(&b, "connected", v4 || v6);
+	blobmsg_add_string(&b, "ifname", modem->wwan.dev ? modem->wwan.dev : "");
+	blobmsg_add_string(&b, "data_format", "raw-ip");
+	blobmsg_add_u32(&b, "mux_id", 0);
+	blobmsg_add_u32(&b, "uptime", (v4 || v6) ? (uint32_t)(time(NULL) - modem->session_start) : 0);
+	blobmsg_add_string(&b, "last_error", modem->last_error ? modem->last_error : "");
+	if (v4)
+		blob_add_bearer(&b, modem, MODEM_BEARER_IPV4, "ipv4");
+	if (v6)
+		blob_add_bearer(&b, modem, MODEM_BEARER_IPV6, "ipv6");
+
+	ubus_send_reply(ctx, req, b.head);
 	return UBUS_STATUS_OK;
 }
 
 static void modem_get_opmode_cb(void *data, int opmode_err, int opmode)
 {
 	struct ubus_request_data *req = data;
+
+	/* no answer from the modem: fail the call, see docs/ubus-api.md */
+	if (opmode_err < 0) {
+		int status;
+
+		switch (opmode_err) {
+		case QMI_ERROR_TIMEOUT:
+			status = UBUS_STATUS_TIMEOUT;
+			break;
+		case QMI_ERROR_DEVICE_GONE:
+			status = UBUS_STATUS_CONNECTION_FAILED;
+			break;
+		default:
+			status = UBUS_STATUS_UNKNOWN_ERROR;
+			break;
+		}
+		ubus_complete_deferred_request(ubus_ctx, req, status);
+		free(req);
+		return;
+	}
+
 	if (opmode_err) {
 		blob_buf_init(&b, 0);
 		blobmsg_add_u16(&b, "operror", opmode_err & 0xff);
@@ -364,15 +594,13 @@ static int modem_get_opmode(struct ubus_context *ctx, struct ubus_object *obj, s
 			    const char *method, struct blob_attr *msg)
 {
 	struct modem *modem = container_of(obj, struct modem, ubus);
-	int ret;
 	struct ubus_request_data *new_req = calloc(sizeof(*req), 1);
 	if (!new_req)
 		return UBUS_STATUS_NO_MEMORY;
 
 	ubus_defer_request(ctx, req, new_req);
-	ret = uqmid_modem_get_opmode(modem, modem_get_opmode_cb, new_req);
-	if (ret)
-		return UBUS_STATUS_UNKNOWN_ERROR;
+	/* on failure the callback has already answered the deferred request */
+	uqmid_modem_get_opmode(modem, modem_get_opmode_cb, new_req);
 
 	return UBUS_STATUS_OK;
 }
@@ -384,6 +612,10 @@ static int modem_networkstatus(struct ubus_context *ctx, struct ubus_object *obj
 	int ret;
 
 	ret = uqmid_modem_networkstatus(modem);
+	if (ret == -ENODEV)
+		return UBUS_STATUS_CONNECTION_FAILED;
+	if (ret == -ETIMEDOUT)
+		return UBUS_STATUS_TIMEOUT;
 	if (ret)
 		return UBUS_STATUS_UNKNOWN_ERROR;
 
@@ -417,6 +649,7 @@ static int modem_dump_state(struct ubus_context *ctx, struct ubus_object *obj, s
 			    const char *method, struct blob_attr *msg)
 {
 	struct modem *modem = container_of(obj, struct modem, ubus);
+	struct modem_bearer *v4, *v6, *dns;
 
 	blob_buf_init(&b, 0);
 	blobmsg_add_string(&b, "name", modem->name);
@@ -434,12 +667,21 @@ static int modem_dump_state(struct ubus_context *ctx, struct ubus_object *obj, s
 	/* session state */
 	BLOBMSG_ADD_STR_CHECK(&b, "config_apn", modem->config.apn);
 	blobmsg_add_u8(&b, "roaming", modem->config.roaming);
-	blob_add_addr(&b, "ipv4_addr", (struct sockaddr *)&modem->brearer.v4_addr);
-	blob_add_addr(&b, "ipv4_netmask", (struct sockaddr *)&modem->brearer.v4_netmask);
-	blob_add_addr(&b, "ipv4_gateway", (struct sockaddr *)&modem->brearer.v4_gateway);
-	blob_add_addr(&b, "ipv6", (struct sockaddr *)&modem->brearer.v6);
-	blob_add_addr(&b, "dns1", (struct sockaddr *)&modem->brearer.dns1);
-	blob_add_addr(&b, "dns2", (struct sockaddr *)&modem->brearer.dns2);
+	v4 = &modem->bearer[MODEM_BEARER_IPV4];
+	v6 = &modem->bearer[MODEM_BEARER_IPV6];
+	dns = v4->dns1.ss_family ? v4 : v6;
+	if (v4->addr.ss_family) {
+		struct sockaddr_in mask = {
+			.sin_family = AF_INET,
+			.sin_addr.s_addr = htonl(v4->prefix ? ~0U << (32 - v4->prefix) : 0),
+		};
+		blob_add_addr(&b, "ipv4_addr", (struct sockaddr *)&v4->addr);
+		blob_add_addr(&b, "ipv4_netmask", (struct sockaddr *)&mask);
+		blob_add_addr(&b, "ipv4_gateway", (struct sockaddr *)&v4->gateway);
+	}
+	blob_add_addr(&b, "ipv6", (struct sockaddr *)&v6->addr);
+	blob_add_addr(&b, "dns1", (struct sockaddr *)&dns->dns1);
+	blob_add_addr(&b, "dns2", (struct sockaddr *)&dns->dns2);
 	/* sim */
 	/* TODO: add human readable enum values */
 	blobmsg_add_u16(&b, "sim_state", modem->sim.state);
@@ -454,6 +696,9 @@ static int modem_dump_state(struct ubus_context *ctx, struct ubus_object *obj, s
 
 static struct ubus_method modem_instance_object_methods[] = {
 	UBUS_METHOD("configure", modem_configure, modem_configure_policy),
+	UBUS_METHOD_NOARG("up", modem_up),
+	UBUS_METHOD_NOARG("down", modem_down),
+	UBUS_METHOD_NOARG("status", modem_status),
 	UBUS_METHOD_NOARG("remove", modem_remove),
 	UBUS_METHOD_NOARG("opmode", modem_get_opmode),
 	UBUS_METHOD_NOARG("networkstatus", modem_networkstatus),

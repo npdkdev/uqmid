@@ -45,6 +45,11 @@ struct qmi_service {
 	uint16_t minor;
 
 	int state;
+	/* a second client of the same service (e.g. WDS for IPv6); not
+	 * returned by uqmi_service_find() */
+	bool extra;
+	/* timeouts in a row; reset by any answer */
+	unsigned int timeouts;
 
 	struct qmi_dev *qmi;
 	struct list_head list; /*! entry on qmi_dev */
@@ -82,6 +87,12 @@ int uqmi_service_send_simple(struct qmi_service *service,
 
 int uqmi_service_get_next_tid(struct qmi_service *service);
 struct qmi_service *uqmi_service_create(struct qmi_dev *qmi, int service_id);
+struct qmi_service *uqmi_service_create_extra(struct qmi_dev *qmi, int service_id);
+struct qmi_service *uqmi_service_find_extra(struct qmi_dev *qmi, int service_id);
+void uqmi_service_got_answer(struct qmi_service *service);
+void uqmi_service_get_client_id_failed(struct qmi_service *service, int ret);
+void uqmi_service_fail_requests(struct qmi_service *service, int ret);
+void uqmi_service_drop(struct qmi_service *service, int ret);
 
 /* callback for the ctrl when allocating the client id */
 void uqmi_service_get_client_id_cb(struct qmi_service *service, uint16_t client_id);

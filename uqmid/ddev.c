@@ -1,5 +1,6 @@
 
 #include <stddef.h>
+#include <string.h>
 #include <fcntl.h>
 #include <talloc.h>
 
@@ -18,43 +19,33 @@
 #include "modem.h"
 #include "gsmtap_util.h"
 
-/* FIXME: decide dump_packet */
-#define dump_packet(str, buf, len)
+/* Raw packet dumps are not needed: gsmtap_send() gives a full trace in
+ * wireshark when enabled over ubus (enable_gsmtap). */
 
-static void
-__qmi_request_complete(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg)
+/* the largest QMUX message uqmid accepts; QMI_BUFFER_LEN is what uqmi uses */
+#define QMUX_MAX_LEN 0x4000
+
+static struct qmi_request *
+qmi_find_request(struct qmi_service *service, uint16_t tid)
 {
-	void *tlv_buf;
-	int tlv_len;
+	struct qmi_request *req;
 
-	if (!req->pending)
-		return;
-
-	req->pending = false;
-	req->complete = true;
-	list_del(&req->list);
-
-	if (msg) {
-		tlv_buf = qmi_msg_get_tlv_buf(msg, &tlv_len);
-		req->ret = qmi_check_message_status(tlv_buf, tlv_len);
-	} else {
-		req->ret = QMI_ERROR_CANCELLED;
+	list_for_each_entry(req, &service->reqs, list) {
+		if (req->pending && req->tid == tid)
+			return req;
 	}
 
-	if (req->cb && msg)
-		req->cb(service, req, msg);
-
-	talloc_free(req);
-	/* frees msg as well because of tree */
+	return NULL;
 }
 
 static void
 qmi_process_msg(struct qmi_dev *qmi, struct qmi_msg *msg)
 {
-	struct qmi_service *service;
+	struct qmi_service *service, *tmp;
 	struct qmi_request *req;
 	uint16_t tid;
 	bool resp, ind;
+	bool found = false;
 
 	if (msg->qmux.service == QMI_SERVICE_CTL) {
 		modem_log(qmi->modem, LOGL_DEBUG, "Process message from srv %d msg %04x flag: %02x tid: %02x",
@@ -62,74 +53,174 @@ qmi_process_msg(struct qmi_dev *qmi, struct qmi_msg *msg)
 		tid = msg->ctl.transaction;
 		ind = msg->flags & QMI_CTL_FLAG_INDICATION;
 		resp = msg->flags & QMI_CTL_FLAG_RESPONSE;
-		if (!ind && !resp) {
-			/* TODO: error_log("Invalid message received") */
-			return;
-		}
 	} else {
 		modem_log(qmi->modem, LOGL_DEBUG, "Process message from srv %d msg %04x flag: %02x tid: %04x",
 			  msg->qmux.service, le16_to_cpu(msg->svc.message), msg->flags, msg->svc.transaction);
 		tid = le16_to_cpu(msg->svc.transaction);
 		ind = msg->flags & QMI_SERVICE_FLAG_INDICATION;
 		resp = msg->flags & QMI_SERVICE_FLAG_RESPONSE;
-		if (!ind && !resp) {
-			/* TODO: error_log("Invalid message received") */
-			return;
-		}
 	}
 
-	service = uqmi_service_find(qmi, msg->qmux.service);
-	if (!service) {
-		/* error_log("Couldn't find a service for incoming message") */
+	if (!ind && !resp) {
+		modem_log(qmi->modem, LOGL_ERROR, "Ignoring a message that is neither response nor indication");
 		return;
 	}
 
-	/* Hopefully an indication *and* response isn't possible */
-	if (ind) {
-		uqmi_service_handle_indication(service, msg);
-	}
+	list_for_each_entry_safe(service, tmp, &qmi->services, list) {
+		if (service->service != msg->qmux.service)
+			continue;
 
-	if (resp) {
-		list_for_each_entry(req, &service->reqs, list) {
-			if (req->tid != tid)
-				continue;
+		/* CTL has no client ids; 0xff is the broadcast client */
+		if (msg->qmux.service != QMI_SERVICE_CTL &&
+		    msg->qmux.client != 0xff &&
+		    service->client_id != msg->qmux.client)
+			continue;
 
-			__qmi_request_complete(service, req, msg);
+		found = true;
+		uqmi_service_got_answer(service);
+
+		/* Hopefully an indication *and* response isn't possible */
+		if (ind) {
+			uqmi_service_handle_indication(service, msg);
+			continue;
+		}
+
+		req = qmi_find_request(service, tid);
+		if (req) {
+			void *tlv_buf;
+			int tlv_len;
+
+			tlv_buf = qmi_msg_get_tlv_buf(msg, &tlv_len);
+			uqmi_request_complete(req, msg, qmi_check_message_status(tlv_buf, tlv_len));
 			return;
 		}
 	}
 
-	/* error_log("Couldn't find a tid for incoming message") */
+	if (!found)
+		modem_log(qmi->modem, LOGL_DEBUG, "No client for message from srv %d client %d",
+			  msg->qmux.service, msg->qmux.client);
+	else if (resp)
+		modem_log(qmi->modem, LOGL_DEBUG, "No request for tid %d (srv %d), late answer?", tid,
+			  msg->qmux.service);
+}
+
+/* QMUX control flags of a message the device sent */
+#define QMUX_FLAG_FROM_SERVICE 0x80
+
+/* Returns the length of the frame that starts at buf, 0 if more bytes are
+ * needed to tell, or -1 if buf does not start a frame.
+ *
+ * A frame is: marker 0x01, QMUX header (length, flags 0x80, service, client),
+ * then the SDU header (CTL: flags, u8 tid, message, tlv length; any other
+ * service: flags, u16 tid, message, tlv length) and the TLVs. The QMUX length
+ * must match the TLV length of the SDU header, which is what lets the reader
+ * find the next frame again after garbage. */
+static int qmux_frame_len(const uint8_t *buf, int len)
+{
+	int msg_len, hdr_len, tlv_len;
+
+	if (buf[0] != 0x01)
+		return -1;
+	if (len < 4)
+		return 0;
+	if (buf[3] != QMUX_FLAG_FROM_SERVICE)
+		return -1;
+
+	msg_len = (buf[1] | buf[2] << 8) + 1;
+	if (msg_len > QMUX_MAX_LEN)
+		return -1;
+	if (len < 5)
+		return 0;
+
+	/* 6 bytes marker + QMUX, then the SDU header */
+	hdr_len = buf[4] == QMI_SERVICE_CTL ? 6 + 6 : 6 + 7;
+	if (msg_len < hdr_len)
+		return -1;
+	if (len < hdr_len)
+		return 0;
+
+	tlv_len = buf[hdr_len - 2] | buf[hdr_len - 1] << 8;
+	if (hdr_len + tlv_len != msg_len)
+		return -1;
+
+	return msg_len;
+}
+
+/* copy up to len bytes from the start of the read buffers without consuming */
+static int qmi_peek(struct ustream *us, char *dst, int len)
+{
+	struct ustream_buf *b;
+	int n = 0, chunk;
+
+	for (b = us->r.head; b && n < len; b = b->next) {
+		chunk = b->tail - b->data;
+		if (chunk > len - n)
+			chunk = len - n;
+		memcpy(dst + n, b->data, chunk);
+		n += chunk;
+	}
+
+	return n;
 }
 
 static void qmi_notify_read(struct ustream *us, int bytes)
 {
 	struct qmi_dev *qmi = container_of(us, struct qmi_dev, sf.stream);
 	struct qmi_msg *msg;
-	char *buf;
+	char *buf, *copy;
 	int len, msg_len;
 
-
-	while (1) {
+	while (qmi->state == QMI_RUNNING) {
 		buf = ustream_get_read_buf(us, &len);
 		if (!buf || !len)
 			return;
 
-		/* FIXME: check partial reads */
-		/* FIXME: implement mbim */
+		msg_len = qmux_frame_len((uint8_t *) buf, len);
+		if (msg_len < 0) {
+			/* lost track of the stream (or garbage): skip a byte and
+			 * look for the next frame */
+			modem_log(qmi->modem, LOGL_ERROR, "Skipping a byte that does not start a QMUX frame (0x%02x)",
+				  (unsigned char) buf[0]);
+			ustream_consume(us, 1);
+			continue;
+		}
 
-		dump_packet("Received packet", buf, len);
-		if (len < offsetof(struct qmi_msg, flags))
+		/* a partial frame stays in the ustream buffer until the rest
+		 * arrives */
+		if (msg_len == 0 && len < us->r.data_bytes) {
+			/* the header itself is split over two ustream buffers */
+			char hdr[13];
+			int n = qmi_peek(us, hdr, sizeof(hdr));
+
+			msg_len = qmux_frame_len((uint8_t *) hdr, n);
+			if (msg_len < 0) {
+				ustream_consume(us, 1);
+				continue;
+			}
+		}
+		if (msg_len == 0 || us->r.data_bytes < msg_len)
 			return;
-		msg = (struct qmi_msg *) buf;
-		msg_len = le16_to_cpu(msg->qmux.len) + 1;
 
-		if (len < msg_len)
+		if (len >= msg_len) {
+			msg = (struct qmi_msg *) buf;
+			gsmtap_send(qmi->modem, msg, msg_len);
+			qmi_process_msg(qmi, msg);
+			/* the callbacks may have closed the device */
+			if (qmi->state == QMI_ERROR)
+				return;
+			ustream_consume(us, msg_len);
+			continue;
+		}
+
+		/* the frame is complete but spread over more than one ustream
+		 * buffer: copy it out */
+		copy = talloc_size(qmi, msg_len);
+		if (!copy)
 			return;
-
-		gsmtap_send(qmi->modem, msg, msg_len);
-		qmi_process_msg(qmi, msg);
-		ustream_consume(us, msg_len);
+		ustream_read(us, copy, msg_len);
+		gsmtap_send(qmi->modem, (struct qmi_msg *) copy, msg_len);
+		qmi_process_msg(qmi, (struct qmi_msg *) copy);
+		talloc_free(copy);
 	}
 }
 
@@ -235,4 +326,35 @@ void qmi_device_close(struct qmi_dev *qmi, int timeout_ms)
 		qmi->shutdown.cb = qmi_device_close_cb;
 		uloop_timeout_set(&qmi->shutdown, timeout_ms);
 	}
+}
+
+/* Forget every client of the device except CTL, without releasing their
+ * client ids: after a CTL sync or with the device gone they are invalid
+ * anyway. Their requests fail with ret. */
+void qmi_device_forget_services(struct qmi_dev *qmi, int ret)
+{
+	struct qmi_service *service, *tmp;
+
+	list_for_each_entry_safe(service, tmp, &qmi->services, list) {
+		if (service == qmi->ctrl)
+			continue;
+		uqmi_service_drop(service, ret);
+	}
+}
+
+/* The device node went away (or must be given up): fail every request
+ * with QMI_ERROR_DEVICE_GONE, close the fd and free the device. The caller
+ * must already have stopped using qmi. */
+void qmi_device_free(struct qmi_dev *qmi)
+{
+	qmi->state = QMI_STOPPING;
+	uloop_timeout_cancel(&qmi->shutdown);
+
+	qmi_device_forget_services(qmi, QMI_ERROR_DEVICE_GONE);
+	if (qmi->ctrl)
+		uqmi_service_drop(qmi->ctrl, QMI_ERROR_DEVICE_GONE);
+
+	ustream_free(&qmi->sf.stream);
+	close(qmi->sf.fd.fd);
+	talloc_free(qmi);
 }

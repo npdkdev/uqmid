@@ -692,6 +692,9 @@ static int state_chg(struct osmo_fsm_inst *fi, uint32_t new_state,
 		}
 	}
 
+	if (fsm->state_chg_cb && old_state != new_state)
+		fsm->state_chg_cb(fi, old_state);
+
 	/* Call 'onenter' last, user might terminate FSM from there */
 	if (st->onenter)
 		st->onenter(fi, old_state);

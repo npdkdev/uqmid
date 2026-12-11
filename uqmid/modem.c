@@ -21,6 +21,7 @@
 
 /* Used by uqmid to contain the modem state */
 
+#include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <stdlib.h>
@@ -76,17 +77,57 @@ uqmid_modem_find_by_name(const char *name)
 	return NULL;
 }
 
+/* The device fd failed (EOF, read or write error): the modem is gone until
+ * the node comes back. The state machine closes the device. */
 static void
 modem_error_cb(struct qmi_dev *dev, void *data)
 {
 	struct modem *modem = data;
 
-	osmo_fsm_inst_term(modem->fi, OSMO_FSM_TERM_ERROR, modem);
-	uqmid_ubus_modem_destroy(modem);
-	qmi_device_close(modem->qmi, 0);
+	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_REQ_GONE, NULL);
+}
 
-	list_del(&modem->list);
-	talloc_free(modem);
+static void
+modem_timeout_cb(struct qmi_dev *dev, int service, unsigned int timeouts, void *data)
+{
+	struct modem *modem = data;
+
+	modem_log(modem, LOGL_ERROR, "Service %d: %u requests in a row timed out", service, timeouts);
+	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_REQ_RESYNC, NULL);
+}
+
+/* (Re)open the device node. Returns 0 on success. */
+int
+uqmid_modem_open(struct modem *modem)
+{
+	if (modem->qmi)
+		return 0;
+
+	modem->qmi = qmi_device_open(modem, modem->device);
+	if (!modem->qmi)
+		return -errno;
+
+	modem->qmi->error_cb = modem_error_cb;
+	modem->qmi->error_cb_data = modem;
+	modem->qmi->timeout_cb = modem_timeout_cb;
+	modem->qmi->timeout_cb_data = modem;
+
+	return 0;
+}
+
+/* Close the device node right away; every pending request fails with
+ * QMI_ERROR_DEVICE_GONE. */
+void
+uqmid_modem_close(struct modem *modem)
+{
+	struct qmi_dev *qmi = modem->qmi;
+
+	if (!qmi)
+		return;
+
+	/* callbacks run below must not use the device any more */
+	modem->qmi = NULL;
+	qmi_device_free(qmi);
 }
 
 /**
@@ -107,17 +148,18 @@ uqmid_modem_add(const char *name, const char *device, bool qmi_over_mbim)
 	modem = talloc_zero(NULL, struct modem);
 	modem->name = talloc_strdup(modem, name);
 	modem->device = talloc_strdup(modem, device);
-	modem->qmi = qmi_device_open(modem, device);
-	if (!modem->qmi)
+	if (uqmid_modem_open(modem))
 		goto err;
 
 	ret = uqmid_ubus_modem_add(modem);
 	if (ret)
 		goto err;
-
-	modem->qmi->error_cb = modem_error_cb;
-	modem->qmi->error_cb_data = modem;
 	modem->sim.use_uim = true;
+	modem->wwan.skip_configuration = uqmid_test_mode;
+	/* defaults of configure, see docs/ubus-api.md */
+	modem->config.roaming = true;
+	modem->config.autoconnect = true;
+	modem->config.pdp_type = QMI_WDS_PDP_TYPE_IPV4;
 
 	modem->fi = modem_fsm_alloc(modem);
 	modem->sim.fi = sim_fsm_alloc(modem);
@@ -162,6 +204,12 @@ uqmid_modem_remove(struct modem *modem)
 	if (modem->fi->proc.terminating)
 		return 0;
 
+	/* the device is gone: nothing to close */
+	if (!modem->qmi) {
+		modem_remove_cb(NULL, modem);
+		return 0;
+	}
+
 	/* TODO: move the assignment of closing_cb */
 	modem->qmi->closing_cb = modem_remove_cb;
 	modem->qmi->closing_cb_data = modem;
@@ -171,9 +219,40 @@ uqmid_modem_remove(struct modem *modem)
 }
 
 int
-uqmid_modem_configured(struct modem *modem)
+uqmid_modem_configured(struct modem *modem, bool new_secret)
 {
-	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_REQ_CONFIGURED, NULL);
+	/* only stores the settings: the session starts with up */
+	modem->config.configured = true;
+
+	/* a SIM that waits for a PIN or PUK tries the new one */
+	if (new_secret && modem->sim.fi &&
+	    (modem->sim.fi->state == SIM_ST_FAIL_PIN_REQUIRED || modem->sim.fi->state == SIM_ST_FAIL_PUK_REQUIRED))
+		osmo_fsm_inst_dispatch(modem->sim.fi, SIM_EV_REQ_CONFIGURED, NULL);
+	return 0;
+}
+
+/* Ask for a data session. -ENODEV while the device is gone, -EINVAL
+ * before configure. */
+int
+uqmid_modem_up(struct modem *modem)
+{
+	if (!modem->qmi)
+		return -ENODEV;
+	if (!modem->config.configured)
+		return -EINVAL;
+
+	modem->want_up = true;
+	modem->backoff = 0;
+	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_REQ_UP, NULL);
+	return 0;
+}
+
+/* Stop the data session and keep the modem registered. */
+int
+uqmid_modem_down(struct modem *modem)
+{
+	modem->want_up = false;
+	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_REQ_DOWN, NULL);
 	return 0;
 }
 
@@ -184,16 +263,16 @@ wds_get_packet_status_cb(struct qmi_service *service, struct qmi_request *req, s
 	int ret = 0;
 	struct qmi_wds_get_packet_service_status_response res = {};
 
-	if (req->ret) {
-		modem_log(modem, LOGL_INFO, "Failed to get operating mode. Status %d/%s.", req->ret, qmi_get_error_str(req->ret));
-		/* FIXME: send ubus failed */
+	/* networkstatus has no reply: the result is only logged */
+	if (req->ret || !msg) {
+		modem_log(modem, LOGL_INFO, "Failed to get packet service status. Status %d/%s.", req->ret,
+			  uqmid_error_str(req->ret));
 		return;
 	}
 
 	ret = qmi_parse_wds_get_packet_service_status_response(msg, &res);
 	if (ret) {
 		modem_log(modem, LOGL_INFO, "Failed to get packet service status. Failed to parse message");
-		/* FIXME: send ubus failed */
 		return;
 	}
 
@@ -203,8 +282,6 @@ wds_get_packet_status_cb(struct qmi_service *service, struct qmi_request *req, s
 
 	modem_log(modem, LOGL_INFO, "Conn Status is %d", res.data.connection_status);
 
-	/* Fix send back */
-	return;
 }
 
 struct modem_opmode_data {
@@ -216,28 +293,27 @@ struct modem_opmode_data {
 static void
 modem_get_opmode_cb(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg)
 {
-	struct modem_opmode_data *data= req->cb_data;
-	struct modem *modem = data->modem;
+	struct modem_opmode_data *data = req->cb_data;
+	struct modem *modem;
 	int ret = 0;
 	struct qmi_dms_get_operating_mode_response res = {};
 
-	if (!data) {
+	if (!data)
 		return;
-	}
 
-	if (req->ret) {
-		modem_log(modem, LOGL_INFO, "Failed to get operating mode. Status %d/%s.", req->ret, qmi_get_error_str(req->ret));
+	modem = data->modem;
+	/* the ubus request waits for this callback: always answer it */
+	if (req->ret || !msg) {
+		modem_log(modem, LOGL_INFO, "Failed to get operating mode. Status %d/%s.", req->ret, uqmid_error_str(req->ret));
+		data->cb(data->cb_data, req->ret ? req->ret : QMI_ERROR_NO_DATA, 0);
 		goto out;
 	}
 
 	ret = qmi_parse_dms_get_operating_mode_response(msg, &res);
-	if (ret) {
+	if (ret || !res.set.mode) {
 		modem_log(modem, LOGL_INFO, "Failed to get operating mode. Failed to parse message");
+		data->cb(data->cb_data, ret ? ret : QMI_ERROR_NO_DATA, 0);
 		goto out;
-	}
-
-	if (!res.set.mode) {
-		modem_log(modem, LOGL_INFO, "Failed to get operating mode. Failed to parse message");
 	}
 
 	modem_log(modem, LOGL_INFO, "Opmode is %d", res.data.mode);
@@ -247,10 +323,34 @@ out:
 	return;
 }
 
+/* 0 when requests can be sent to the modem now, otherwise the error to
+ * answer with: QMI_ERROR_DEVICE_GONE without a device node,
+ * QMI_ERROR_TIMEOUT while the modem does not answer (resync, unresponsive) */
+int uqmid_modem_reachable(struct modem *modem)
+{
+	if (!modem->qmi)
+		return QMI_ERROR_DEVICE_GONE;
+
+	switch (modem->fi->state) {
+	case MODEM_ST_RESYNC:
+	case MODEM_ST_UNRESPONSIVE:
+		return QMI_ERROR_TIMEOUT;
+	default:
+		return 0;
+	}
+}
+
 int
 uqmid_modem_get_opmode(struct modem *modem, uqmid_modem_get_opmode_cb cb, void *cb_data)
 {
 	struct qmi_service *dms = uqmi_service_find(modem->qmi, QMI_SERVICE_DMS);
+	int err = uqmid_modem_reachable(modem);
+
+	if (err) {
+		cb(cb_data, err, 0);
+		return err == QMI_ERROR_DEVICE_GONE ? -ENODEV : -ETIMEDOUT;
+	}
+
 	if (!dms) {
 		cb(cb_data, -ENOENT, 0);
 		modem_log(modem, LOGL_ERROR, "Ubus call requested, but dms not available.");
@@ -274,6 +374,11 @@ uqmid_modem_get_opmode(struct modem *modem, uqmid_modem_get_opmode_cb cb, void *
 int uqmid_modem_networkstatus(struct modem *modem)
 {
 	struct qmi_service *wds = uqmi_service_find(modem->qmi, QMI_SERVICE_WDS);
+	int err = uqmid_modem_reachable(modem);
+
+	if (err)
+		return err == QMI_ERROR_DEVICE_GONE ? -ENODEV : -ETIMEDOUT;
+
 	if (!wds) {
 		modem_log(modem, LOGL_ERROR, "Ubus call requested, but wds not available.");
 		return -1;
@@ -281,6 +386,15 @@ int uqmid_modem_networkstatus(struct modem *modem)
 
 	uqmi_service_send_simple(wds, qmi_set_wds_get_packet_service_status_request, wds_get_packet_status_cb, modem);
 	return 0;
+}
+
+/* the reason shown as last_error in status and in the state event; NULL
+ * clears it */
+void uqmid_modem_set_last_error(struct modem *modem, const char *error)
+{
+	TALLOC_FREE(modem->last_error);
+	if (error)
+		modem->last_error = talloc_strdup(modem, error);
 }
 
 void uqmid_modem_set_error(struct modem *modem, const char *error)
