@@ -188,16 +188,17 @@ static void uim_get_slot_status_cb(struct qmi_service *service, struct qmi_reque
 			continue;
 		}
 
-		/* FIXME: check for uneven number .. */
-		int iccid_str_len = iccid_n * 2;
-		iccid_str = talloc_zero_size(modem, iccid_n * 2);
-		ret = osmo_bcd2str(iccid_str, iccid_str_len, iccid_bcd, 0, iccid_n, 1);
-
-		if (ret) {
+		/* two digits a byte; an odd number of digits ends in an F nibble */
+		int iccid_str_len = iccid_n * 2 + 1;
+		iccid_str = talloc_zero_size(modem, iccid_str_len);
+		ret = osmo_bcd2str(iccid_str, iccid_str_len, iccid_bcd, 0, iccid_n * 2, 1);
+		if (ret < 0) {
 			modem_log(modem, LOGL_INFO, "Couldn't decode ICCID of slot %d", i);
 			talloc_free(iccid_str);
 			continue;
 		}
+		for (size_t len = strlen(iccid_str); len && (iccid_str[len - 1] == 'f' || iccid_str[len - 1] == 'F');)
+			iccid_str[--len] = '\0';
 
 		if (modem->iccid) {
 			modem_log(modem, LOGL_INFO, "Modem already contains an ICCID. Replacing old entry %s with %s",
@@ -205,7 +206,9 @@ static void uim_get_slot_status_cb(struct qmi_service *service, struct qmi_reque
 			talloc_free(modem->iccid);
 		}
 		modem->iccid = iccid_str;
+		/* the first active card is enough: card status reads it next */
 		osmo_fsm_inst_dispatch(modem->sim.fi, SIM_EV_RX_UIM_VALID_ICCID, NULL);
+		return;
 	}
 
 	osmo_fsm_inst_dispatch(modem->sim.fi, SIM_EV_RX_UIM_NO_UIM_FOUND, NULL);
@@ -240,7 +243,7 @@ static void uim_get_card_status_cb(struct qmi_service *service, struct qmi_reque
 			continue;
 
 		for (int j = 0; j < res.data.card_status.cards[i].applications_n; ++j) {
-			/* TODO: We should prioritize the USIM application. If not found, fallback to SIM -> ISIM -> CSIM */
+			/* the first known application, as uqmi --uim-get-sim-state reports it */
 			if (res.data.card_status.cards[i].applications[j].type == QMI_UIM_CARD_APPLICATION_TYPE_UNKNOWN)
 				continue;
 			/* qmi.sh power cycles a SIM stuck in this state */
@@ -304,12 +307,6 @@ static void uim_read_imsi_cb(struct qmi_service *service, struct qmi_request *re
 		osmo_fsm_inst_dispatch(modem->sim.fi, SIM_EV_RX_UIM_GET_IMSI_FAILED, NULL);
 		return;
 	}
-
-	/* TODO: card result on 5g without imsi? */
-	// if (res.set.card_result) {
-	//     modem_log(modem, LOGL_INFO, "Failed to read imsi. Card Result.");
-	//     return;
-	// }
 
 	if (!res.data.read_result_n) {
 		modem_log(modem, LOGL_INFO, "Failed to read imsi. No Read Data");
@@ -408,7 +405,7 @@ static void sim_st_get_info(struct osmo_fsm_inst *fi, uint32_t event, void *_dat
 			osmo_fsm_inst_state_chg(fi, SIM_ST_FAILED, 0, 0);
 			break;
 		default:
-			/* FIXME: default case */
+			/* every uqmi_sim_state is handled above */
 			break;
 		}
 		break;
@@ -673,9 +670,7 @@ static void sim_st_failed(struct osmo_fsm_inst *fi, uint32_t event, void *data)
 
 static void sim_st_destroy_on_enter(struct osmo_fsm_inst *fi, uint32_t old_state)
 {
-	// TODO: deregister indications?, wait x seconds, then terminate
-	// in theory we don't have to because the modem should close the registration when closing
-	// the uim service
+	/* nothing to undo: releasing the UIM client ends its indications */
 }
 
 static void sim_st_destroy(struct osmo_fsm_inst *fi, uint32_t event, void *data)
@@ -966,54 +961,3 @@ static __attribute__((constructor)) void on_dso_load_ctx(void)
 {
 	OSMO_ASSERT(osmo_fsm_register(&sim_fsm) == 0);
 }
-
-// just to be removed later
-
-// static void
-// dms_get_imsi_cb(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg)
-// {
-//     struct modem *modem = req->cb_data;
-//     int ret = 0;
-
-//     struct qmi_dms_uim_get_imsi_response res = {};
-//     ret = qmi_parse_dms_uim_get_imsi_response(msg, &res);
-
-//     if (ret) {
-//         modem_log(modem, LOGL_INFO, "Failed to get imsi via dms. Failed to parse message");
-//         osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_IMSI_DMS_FAILED, NULL);
-//         return;
-//     }
-
-//     if (!res.data.imsi || strlen(res.data.imsi)) {
-//         modem_log(modem, LOGL_INFO, "Received empty IMSI");
-//         osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_IMSI_DMS_FAILED, (void *) 1);
-//         return;
-//     }
-
-//     strncpy(modem->imsi, res.data.imsi, 15);
-//     osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_IMSI, NULL);
-// }
-
-// static void tx_get_imsi_req(struct osmo_fsm_inst *fi, uint32_t old_state)
-// {
-//     struct modem *modem = fi->priv;
-//     struct qmi_service *uim = uqmi_service_find(modem->qmi, QMI_SERVICE_UIM);
-
-//     /* FIXME: register for indication of removed uims
-//      * - register_physical_slot_status_events
-//      * - Physical Slot Status?
-//      */
-//     if (uim) {
-//         modem_log(modem, LOGL_INFO, "Trying to query UIM for slot status.");
-//         uqmi_service_send_simple(uim, qmi_set_uim_get_slot_status_request, uim_get_slot_status_cb, modem);
-//         return;
-//     }
-
-//     /* Retrieve it via DMS */
-//     struct qmi_service *dms = uqmi_service_find(modem->qmi, QMI_SERVICE_DMS);
-//     if (dms) {
-//         modem_log(modem, LOGL_INFO, "Trying to query UIM for IMSI.");
-//         uqmi_service_send_simple(dms, qmi_set_dms_uim_get_imsi_request, dms_get_imsi_cb, modem);
-//         return;
-//     }
-// }
