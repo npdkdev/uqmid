@@ -30,6 +30,7 @@ enum sim_fsm_event {
 	SIM_EV_REQ_START,
 	SIM_EV_REQ_CONFIGURED,
 	SIM_EV_REQ_DESTROY,
+	SIM_EV_REQ_RESET, /* the modem starts over: back to IDLE */
 
 	SIM_EV_RX_UIM_FAILED, /* UIM failed, need to switch to DMS */
 

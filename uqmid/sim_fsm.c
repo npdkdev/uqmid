@@ -318,6 +318,11 @@ static void sim_st_get_info(struct osmo_fsm_inst *fi, uint32_t event, void *_dat
 				osmo_fsm_inst_state_chg(fi, SIM_ST_FAIL_NO_SIM_PRESENT, 0, 0);
 		}
 		break;
+	case SIM_EV_RX_UIM_FAILED:
+		/* the card status could not be read at all */
+		modem_log(modem, LOGL_ERROR, "Can't read the SIM card status.");
+		osmo_fsm_inst_state_chg(fi, SIM_ST_FAILED, 0, 0);
+		break;
 	case SIM_EV_RX_UIM_CARD_STATUS_VALID:
 		/* We found a valid SIM card via card status */
 		if (uim && modem->sim.use_uim)
@@ -419,9 +424,15 @@ static void sim_st_chv_pin_on_enter(struct osmo_fsm_inst *fi, uint32_t old_state
 
 static void sim_st_chv_pin(struct osmo_fsm_inst *fi, uint32_t event, void *data)
 {
+	struct modem *modem = fi->priv;
+
 	switch (event) {
-	case SIM_EV_RX_UIM_REFRESH:
 	case SIM_EV_RX_UIM_PIN_VERIFIED:
+		/* the PIN is right: it may be used again when the modem or the
+		 * SIM starts over. A wrong PIN is never tried twice. */
+		modem->sim.pin_tried = false;
+		/* fall through */
+	case SIM_EV_RX_UIM_REFRESH:
 		osmo_fsm_inst_state_chg(fi, SIM_ST_GET_INFO, SIM_DEFAULT_TIMEOUT_S, 0);
 		break;
 	case SIM_EV_RX_UIM_PIN_INVALID:
@@ -574,9 +585,17 @@ static int sim_fsm_timer_cb(struct osmo_fsm_inst *fi)
 
 static void sim_fsm_allstate_action(struct osmo_fsm_inst *fi, uint32_t event, void *data)
 {
+	struct modem *modem = fi->priv;
+
 	switch (event) {
 	case SIM_EV_REQ_DESTROY:
 		osmo_fsm_inst_state_chg(fi, SIM_ST_DESTROY, 0, 0);
+		break;
+	case SIM_EV_REQ_RESET:
+		if (fi->state == SIM_ST_DESTROY || fi->state == SIM_ST_IDLE)
+			break;
+		modem->sim.state = UQMI_SIM_UNKNOWN;
+		osmo_fsm_inst_state_chg(fi, SIM_ST_IDLE, 0, 0);
 		break;
 	}
 }
@@ -585,6 +604,7 @@ static const struct value_string sim_event_names[] = {
 	{ SIM_EV_REQ_START,			"REQ_START" },
 	{ SIM_EV_REQ_CONFIGURED,		"REQ_CONFIGURED" },
 	{ SIM_EV_REQ_DESTROY,		"REQ_DESTROY" },
+	{ SIM_EV_REQ_RESET,		"REQ_RESET" },
 	{ SIM_EV_RX_UIM_FAILED,		"RX_UIM_FAILED" },
 	{ SIM_EV_RX_UIM_GET_SLOT_FAILED,	"RX_UIM_GET_SLOT_FAILED" },
 	{ SIM_EV_RX_UIM_NO_UIM_FOUND,	"RX_UIM_NO_UIM_FOUND" },
@@ -609,7 +629,7 @@ static const struct osmo_fsm_state sim_states[] = {
 	},
 	[SIM_ST_WAIT_UIM_PRESENT] = {
 		.in_event_mask = 0,
-		.out_state_mask = S(SIM_ST_DESTROY) | S(SIM_ST_GET_INFO),
+		.out_state_mask = S(SIM_ST_IDLE) | S(SIM_ST_DESTROY) | S(SIM_ST_GET_INFO),
 		.name = "WAIT UIM PRESENT",
 		.action = sim_st_wait_uim_present,
 	},
@@ -619,11 +639,14 @@ static const struct osmo_fsm_state sim_states[] = {
 				 S(SIM_EV_RX_UIM_NO_UIM_FOUND) |
 				 S(SIM_EV_RX_UIM_CARD_STATUS_VALID) |
 				 S(SIM_EV_RX_UIM_GET_IMSI_SUCCESS) |
-				 S(SIM_EV_RX_UIM_GET_IMSI_FAILED),
-		.out_state_mask = S(SIM_ST_READY) |
+				 S(SIM_EV_RX_UIM_GET_IMSI_FAILED) |
+				 S(SIM_EV_RX_UIM_FAILED),
+		.out_state_mask = S(SIM_ST_IDLE) |
+				  S(SIM_ST_READY) |
 				  S(SIM_ST_CHV_PIN) |
 				  S(SIM_ST_CHV_PUK) |
 				  S(SIM_ST_FAIL_NO_SIM_PRESENT) |
+				  S(SIM_ST_FAILED) |
 				  S(SIM_ST_DESTROY),
 		.name = "GET_INFO",
 		.onenter = sim_st_get_info_on_enter,
@@ -631,46 +654,46 @@ static const struct osmo_fsm_state sim_states[] = {
 	},
 	[SIM_ST_READY] = {
 		.in_event_mask = 0,
-		.out_state_mask = S(SIM_ST_DESTROY) | S(SIM_ST_GET_INFO),
+		.out_state_mask = S(SIM_ST_IDLE) | S(SIM_ST_DESTROY) | S(SIM_ST_GET_INFO),
 		.name = "READY",
 		.onenter = sim_st_ready_on_enter,
 		.action = sim_st_ready,
 	},
 	[SIM_ST_CHV_PIN] = {
 		.in_event_mask = 0,
-		.out_state_mask = S(SIM_ST_DESTROY) | S(SIM_ST_CHV_PUK) | S(SIM_ST_GET_INFO),
+		.out_state_mask = S(SIM_ST_IDLE) | S(SIM_ST_DESTROY) | S(SIM_ST_CHV_PUK) | S(SIM_ST_GET_INFO),
 		.name = "CHV_PIN",
 		.onenter = sim_st_chv_pin_on_enter,
 		.action = sim_st_chv_pin,
 	},
 	[SIM_ST_CHV_PUK] = {
 		.in_event_mask = 0,
-		.out_state_mask = S(SIM_ST_DESTROY) | S(SIM_ST_CHV_PIN) | S(SIM_ST_GET_INFO),
+		.out_state_mask = S(SIM_ST_IDLE) | S(SIM_ST_DESTROY) | S(SIM_ST_CHV_PIN) | S(SIM_ST_GET_INFO),
 		.name = "CHV_PIN",
 		.onenter = sim_st_chv_puk_on_enter,
 		.action = sim_st_chv_puk,
 	},
 	[SIM_ST_FAIL_PIN_REQUIRED] = {
 		.in_event_mask = 0,
-		.out_state_mask = S(SIM_ST_DESTROY) | S(SIM_ST_GET_INFO),
+		.out_state_mask = S(SIM_ST_IDLE) | S(SIM_ST_DESTROY) | S(SIM_ST_GET_INFO),
 		.name = "FAIL_PIN_REQUIRED",
 		.action = sim_st_fail_pin_required,
 	},
 	[SIM_ST_FAIL_PUK_REQUIRED] = {
 		.in_event_mask = 0,
-		.out_state_mask = S(SIM_ST_DESTROY) | S(SIM_ST_GET_INFO),
+		.out_state_mask = S(SIM_ST_IDLE) | S(SIM_ST_DESTROY) | S(SIM_ST_GET_INFO),
 		.name = "FAIL_PUK_REQUIRED",
 		.action = sim_st_fail_puk_required,
 	},
 	[SIM_ST_FAIL_NO_SIM_PRESENT] = {
 		.in_event_mask = 0,
-		.out_state_mask = S(SIM_ST_DESTROY) | S(SIM_ST_GET_INFO),
+		.out_state_mask = S(SIM_ST_IDLE) | S(SIM_ST_DESTROY) | S(SIM_ST_GET_INFO),
 		.name = "NO_SIM_PRESENT",
 		.action = sim_st_fail_no_sim_present,
 	},
 	[SIM_ST_FAILED] = {
 		.in_event_mask = 0,
-		.out_state_mask = S(SIM_ST_DESTROY) | S(SIM_ST_GET_INFO),
+		.out_state_mask = S(SIM_ST_IDLE) | S(SIM_ST_DESTROY) | S(SIM_ST_GET_INFO),
 		.name = "FAILED",
 		.action = sim_st_failed,
 	},
@@ -687,7 +710,7 @@ static struct osmo_fsm sim_fsm = {
 	.name = "SIM",
 	.states = sim_states,
 	.num_states = ARRAY_SIZE(sim_states),
-	.allstate_event_mask = S(SIM_EV_REQ_DESTROY),
+	.allstate_event_mask = S(SIM_EV_REQ_DESTROY) | S(SIM_EV_REQ_RESET),
 	.allstate_action = sim_fsm_allstate_action,
 	.timer_cb = sim_fsm_timer_cb,
 	.event_names = sim_event_names,
