@@ -5,7 +5,11 @@ set and get.
 "Set system selection preference" (0x33) stores what the request carries;
 "get system selection preference" (0x34, what uqmi's --get-plmn reads)
 answers with it, as a modem does. The modem starts with every mode, any
-roaming, automatic network selection and automatic GSM/WCDMA order.
+roaming, automatic network selection and automatic GSM/WCDMA order, a band
+preference, and LTE bands 1, 3, 7 and 20 in both the legacy (0x15) and the
+extended LTE band TLV (set 0x24, get 0x23). Setting one LTE band TLV sets
+the other too, as a modem does; "extended_lte": null makes a modem that
+does not know the extended TLV (get leaves it out, set ignores it).
 
     {"cmd": "fake", "service": 3, "selection": {...}, "enabled": false}
         -> {"selection": {...}, "enabled": bool}
@@ -27,12 +31,18 @@ FIELDS = {
     "mode_preference": (0x11, "<H"),
     "roaming_preference": (0x14, "<H"),
     "gsm_wcdma_acquisition_order": (0x19, "<I"),
+    "band_preference": (0x12, "<Q"),
+    "lte_band_preference": (0x15, "<Q"),
 }
+SET_EXTENDED_LTE = 0x24         # 4 x u64, bands 1 to 256
+GET_EXTENDED_LTE = 0x23
 NETWORK_SELECTION = 0x16        # set: mode u8, mcc u16, mnc u16; get: mode u8
 MANUAL_NETWORK_SELECTION = 0x1b  # get: mcc u16, mnc u16, pcs digit u8
 
 MODE_ALL = 0x7f                 # cdma 1x, 1xevdo, gsm, umts, lte, td-scdma, 5gnr
 ROAMING_ANY = 0xff
+BANDS_DEFAULT = 0x2000000400e80380   # made up: some GSM/WCDMA bands
+LTE_DEFAULT = (1 << 0) | (1 << 2) | (1 << 6) | (1 << 19)   # bands 1, 3, 7, 20
 
 
 def init(dev):
@@ -43,6 +53,9 @@ def init(dev):
         "network_selection": 0,
         "mcc": 0,
         "mnc": 0,
+        "band_preference": BANDS_DEFAULT,
+        "lte_band_preference": LTE_DEFAULT,
+        "extended_lte": [LTE_DEFAULT, 0, 0, 0],
     }
     dev.nas_enabled = True
 
@@ -55,6 +68,8 @@ def answer(dev):
     if sel["network_selection"] == 1:
         tlvs.append([MANUAL_NETWORK_SELECTION,
                      struct.pack("<HHB", sel["mcc"], sel["mnc"], 0).hex()])
+    if sel["extended_lte"] is not None:
+        tlvs.append([GET_EXTENDED_LTE, struct.pack("<4Q", *sel["extended_lte"]).hex()])
     return sorted(tlvs)
 
 
@@ -68,6 +83,12 @@ def handle(dev, client, message, req, ok, fail):
         if NETWORK_SELECTION in req:
             mode, mcc, mnc = struct.unpack("<BHH", req[NETWORK_SELECTION])
             dev.nas_sel.update(network_selection=mode, mcc=mcc, mnc=mnc)
+        if 0x15 in req and dev.nas_sel["extended_lte"] is not None:
+            dev.nas_sel["extended_lte"] = [dev.nas_sel["lte_band_preference"], 0, 0, 0]
+        if SET_EXTENDED_LTE in req and dev.nas_sel["extended_lte"] is not None:
+            masks = list(struct.unpack("<4Q", req[SET_EXTENDED_LTE]))
+            dev.nas_sel["extended_lte"] = masks
+            dev.nas_sel["lte_band_preference"] = masks[0]
         ok([])
         return True
     if message == GET_SYSTEM_SELECTION:
