@@ -674,7 +674,45 @@ change the WDA data format. `--sync`, `--get-client-id` and
 
 ### Service `nas`
 
-(phase 2, branch phase2-nas)
+The `nas` methods print what uqmi prints for the same option. Options that
+only feed a later command (`set_network_modes`, `set_network_preference`,
+`set_network_roaming`, `mcc`, `mnc`) are arguments of the method that sends
+them; they never change what another run sends.
+
+`nas_set_system_selection` and `nas_set_plmn` send one "set system
+selection preference" request with every selection given in the same call,
+as uqmi does for options on one command line. Both print nothing.
+
+```
+ubus call uqmid.modem.wwan nas_set_system_selection '{"set_network_modes": "lte,umts", "set_network_roaming": "off"}'
+ubus call uqmid.modem.wwan nas_set_plmn '{"mcc": "0", "mnc": "0"}'
+ubus call uqmid.modem.wwan nas_get_plmn
+{
+	"mode": "automatic"
+}
+```
+
+`nas_network_scan` waits up to 30 seconds for the modem (other requests
+5 seconds); a `timeout_ms` argument still bounds the whole run. A scan that
+takes longer answers `TIMEOUT`, `{"error": "Request timed out"}`.
+
+`nas_get_tx_rx_info` takes the radio in `value` (`gsm`, `umts`, `lte`,
+`5gnr`); anything else answers `INVALID_ARGUMENT`,
+`{"error": "Invalid argument"}`, as uqmi does.
+
+`nas_get_cell_location_info` keeps uqmi's output, which is not strict JSON:
+the cells inside `intrafrequency_lte_info` and the other lists are tables
+without a name, and some names repeat. ubus passes it as uqmi prints it.
+
+Fixed: upstream uqmi indexes its name tables with the modem's value
+without a bounds check, and reads past the table or a NULL entry (a crash
+or garbage) when the modem sends a value it does not know. uqmid prints
+`"unknown"` for such a value, as uqmi already does for the registration
+state and the radio interface. This covers `service_status`,
+`true_service_status`, `domain`, `service`, `roaming_status` and
+`cell_access_status` of `nas_get_system_info`, `bandwidth` and `state` of
+`nas_get_lte_cphy_ca_info`, and `mode` of `nas_get_plmn`. Known values print
+as in uqmi.
 
 ### Service `uim`
 
