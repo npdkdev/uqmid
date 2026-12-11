@@ -209,13 +209,16 @@ in `docs/phase2-parallel.md`.
 |---|---|---|
 | stripped uqmid, native | 130752 bytes | 257064 bytes (budget 307200) |
 | anon memory, idle, one modem | 196 KB without libc | 252 KB without libc (budget 300 KB) |
+| SDK aarch64_generic, /usr/sbin/uqmid | 132435 bytes (ipk 48577) | 266525 bytes (ipk 87272), commit e9d1507, rc 0 |
+| SDK mipsel_24kc, /usr/sbin/uqmid | 131784 bytes (ipk 35831) | 200168 bytes (ipk 65037), commit e9d1507, rc 0 |
 
 All uqmi handlers and the qmigen parsers they use are now linked in. Of the
 56 KB more memory, about 25 KB is heap (the signature blob libubus builds
 for an object type with 100 methods, about 11 KB; the method and policy
 tables, about 11 KB; the state copy, 3 KB) and the rest relocated tables of
-the handlers. The headroom left for phases 4 and 5 is small (about 48 KB of
-memory, 49 KB of binary on x86_64). To check on the SDK builds and, if it
+the handlers. The headroom left for phases 4 and 5 is small: about 48 KB of
+memory, and of the binary 49 KB on x86_64, 40 KB on aarch64 and 105 KB on
+mipsel. To check on the SDK builds and, if it
 gets tight, to reduce: build the policy tables at compile time, release
 libubus's buffer after the object is added, keep the method tables `const`.
 Measured on the build host; the router numbers come from
