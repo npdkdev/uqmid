@@ -11,7 +11,6 @@ struct modem;
 struct qmi_service;
 
 int tx_dms_set_operating_mode(struct modem *modem, struct qmi_service *dms, uint8_t operating_mode, request_cb cb);
-int tx_nas_subscribe_nas_events(struct modem *modem, struct qmi_service *nas, bool action, request_cb cb);
 
 int tx_uim_read_transparent_file(struct modem *modem, struct qmi_service *wds, request_cb cb,
                                  uint16_t file_id, uint8_t *filepath, unsigned int filepath_n);

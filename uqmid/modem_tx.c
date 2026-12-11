@@ -84,31 +84,6 @@ int tx_dms_set_operating_mode(struct modem *modem, struct qmi_service *dms, uint
 	return uqmi_service_send_msg(dms, req);
 }
 
-int tx_nas_subscribe_nas_events(struct modem *modem, struct qmi_service *nas, bool action, request_cb cb)
-{
-	struct qmi_request *req = talloc_zero(nas, struct qmi_request);
-	struct qmi_msg *msg = talloc_zero_size(req, 1024);
-
-	struct qmi_nas_register_indications_request register_req = {};
-	qmi_set(&register_req, serving_system_events, action);
-	qmi_set(&register_req, subscription_info, action);
-	qmi_set(&register_req, system_info, action);
-	qmi_set(&register_req, signal_info, action);
-	register_req.set.network_reject_information = 1;
-	register_req.data.network_reject_information.enable_network_reject_indications = action;
-
-	int ret = qmi_set_nas_register_indications_request(msg, &register_req);
-	if (ret) {
-		LOG_ERROR("Failed to encode get version info");
-		return 1;
-	}
-
-	req->msg = msg;
-	req->cb = cb;
-	req->cb_data = modem;
-	return uqmi_service_send_msg(nas, req);
-}
-
 int tx_wds_get_profile_list(struct modem *modem, struct qmi_service *wds, request_cb cb)
 {
 	struct qmi_request *req = talloc_zero(wds, struct qmi_request);
