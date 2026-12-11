@@ -230,6 +230,33 @@ const char *uqmid_state_str(const char *fsm_name, char *buf, size_t len)
 
 static struct blob_buf ev;
 
+/**
+ * send uqmid.modem.<name>.<event> (docs/ubus-api.md, Events): "name" and
+ * the members of fields, a blobmsg table (NULL: no more fields)
+ */
+void uqmid_ubus_modem_event(struct modem *modem, const char *event, struct blob_attr *fields)
+{
+	struct blob_attr *cur;
+	char *type;
+	size_t rem;
+
+	if (!ubus_ctx || !modem->ubus.name)
+		return;
+
+	type = talloc_asprintf(modem, "%s.%s", modem->ubus.name, event);
+	if (!type)
+		return;
+
+	/* own buffer: an event can be sent while a method builds its reply */
+	blob_buf_init(&ev, 0);
+	blobmsg_add_string(&ev, "name", modem->name);
+	if (fields)
+		blobmsg_for_each_attr(cur, fields, rem)
+			blobmsg_add_blob(&ev, cur);
+	ubus_send_event(ubus_ctx, type, ev.head);
+	talloc_free(type);
+}
+
 /** send the uqmid.modem.<name>.state event (docs/ubus-api.md, Events) */
 void uqmid_ubus_modem_state_event(struct modem *modem, const char *previous)
 {
@@ -254,44 +281,24 @@ void uqmid_ubus_modem_state_event(struct modem *modem, const char *previous)
 	talloc_free(event);
 }
 
+static struct blob_buf ev_fields;
+
 void uqmid_ubus_packet_service_event(struct modem *modem, bool connected, int ip_family, int reason)
 {
-	char *event;
-
-	if (!ubus_ctx || !modem->ubus.name)
-		return;
-
-	event = talloc_asprintf(modem, "%s.packet_service", modem->ubus.name);
-	if (!event)
-		return;
-
-	blob_buf_init(&ev, 0);
-	blobmsg_add_string(&ev, "name", modem->name);
-	blobmsg_add_u8(&ev, "connected", connected);
-	blobmsg_add_string(&ev, "family", ip_family == 6 ? "ipv6" : "ipv4");
-	blobmsg_add_u32(&ev, "reason", reason);
-	ubus_send_event(ubus_ctx, event, ev.head);
-	talloc_free(event);
+	blob_buf_init(&ev_fields, 0);
+	blobmsg_add_u8(&ev_fields, "connected", connected);
+	blobmsg_add_string(&ev_fields, "family", ip_family == 6 ? "ipv6" : "ipv4");
+	blobmsg_add_u32(&ev_fields, "reason", reason);
+	uqmid_ubus_modem_event(modem, "packet_service", ev_fields.head);
 }
 
 void uqmid_ubus_sim_event(struct modem *modem, const char *state)
 {
-	char *event;
-
-	if (!ubus_ctx || !modem->ubus.name)
-		return;
-
-	event = talloc_asprintf(modem, "%s.sim", modem->ubus.name);
-	if (!event)
-		return;
-
-	blob_buf_init(&ev, 0);
-	blobmsg_add_string(&ev, "name", modem->name);
-	blobmsg_add_string(&ev, "state", state);
-	blobmsg_add_u32(&ev, "pin_retries", modem->sim.pin_retries);
-	blobmsg_add_u32(&ev, "puk_retries", modem->sim.puk_retries);
-	ubus_send_event(ubus_ctx, event, ev.head);
-	talloc_free(event);
+	blob_buf_init(&ev_fields, 0);
+	blobmsg_add_string(&ev_fields, "state", state);
+	blobmsg_add_u32(&ev_fields, "pin_retries", modem->sim.pin_retries);
+	blobmsg_add_u32(&ev_fields, "puk_retries", modem->sim.puk_retries);
+	uqmid_ubus_modem_event(modem, "sim", ev_fields.head);
 }
 
 static void uqmid_ubus_reconnect_timer(struct uloop_timeout *timeout)
