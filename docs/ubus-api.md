@@ -714,7 +714,76 @@ and sends nothing.
 
 ### Service `wms`
 
-(phase 2, branch phase2-wms)
+SMS on the SIM (`storage` `sim`, the default) or in the modem
+(`storage` `me`). `storage` is an option of `wms_list_messages`,
+`wms_get_message`, `wms_get_raw_message` and `wms_delete_message`; any
+other value gives `{"error": "Invalid value (sim or me)"}`. Message ids are
+decimal (`strtoul`, so a leading space or `-1` pass as in uqmi); anything
+else gives `{"error": "Invalid message ID"}` and sends nothing.
+
+```
+ubus call uqmid.modem.wwan wms_list_messages '{"storage": "sim"}'
+{ "value": [ 0, 3, 9 ] }
+
+ubus call uqmid.modem.wwan wms_get_message '{"value": "3"}'
+{
+	"smsc": "+15550100",
+	"sender": "+15550123",
+	"timestamp": "2025-06-15 12:30:45",
+	"text": "Hello world"
+}
+
+ubus call uqmid.modem.wwan wms_get_raw_message '{"value": "3"}'
+{ "value": "05 91 51 55 10 00 04 08 91 51 55 10 32 f0 ..." }
+
+ubus call uqmid.modem.wwan wms_send_message '{"value": "Hello",
+	"send_message_target": "5550142"}'
+```
+
+- `wms_list_messages` lists only unread received messages (uqmi asks the
+  modem for the tag "MT not read"). Reading a message with
+  `wms_get_message` or `wms_get_raw_message` usually makes the modem mark
+  it read, so it drops out of the list.
+- `wms_get_message` returns `smsc` (when the PDU has one), `sender` (or
+  `receiver` for a stored outgoing message), `timestamp` (received only),
+  `class` (when the DCS has one), `concat_ref`, `concat_part`,
+  `concat_parts` (concatenated SMS), and the user data as `text` (7-bit,
+  UTF-8), `data` (8-bit, hex) or `ucs-2` (hex of the UCS-2 bytes, not
+  decoded). The `uqmi` method also has uqmi's `Raw text: ...` line (the
+  septets) in `stderr`. A PDU uqmi can't read gives what was decoded up to
+  there, and `There was an error reading message.` in `stderr`; the
+  per-command method still succeeds, as uqmi exits 0.
+- `wms_send_message` needs `send_message_target`
+  (`{"error": "Missing argument"}`); `send_message_smsc` is optional,
+  `send_message_flash` sends class 0. Numbers longer than 16 characters
+  or text longer than 160 gives `{"error": "Argument too long"}`. The text
+  is sent as 7-bit with each character masked to 7 bits, as uqmi does (no
+  GSM alphabet mapping, no UCS-2, no concatenation). It prints nothing.
+- Kept from uqmi: a 7-bit text whose last octet has room for one more
+  septet (7, 15, 23, ... septets) ends in `@`, because uqmi decodes every
+  octet and ignores the septet count.
+
+Fixed (uqmi's output was not defined; tested without a golden compare):
+
+- 7-bit user data that ends before its length, not on a septet: uqmi read
+  past the end of the message. uqmid decodes only whole septets that are
+  there.
+- A user data header that runs past the end of the message: uqmi read
+  the header from memory after it. uqmid stops at the end, keeps the
+  elements read up to there and gives the read error.
+- A 7-bit user data length shorter than its header: uqmi printed broken
+  JSON. uqmid returns `text` `""`, as uqmi already did for 8-bit and
+  UCS-2.
+- An alphanumeric sender of more than about 16 characters: uqmi wrote past
+  its buffer and cut the output. uqmid returns the whole sender.
+- An escape followed by a character without an extension: uqmi wrote a
+  lone `0xa0` byte (not UTF-8, not valid JSON). uqmid writes U+00A0 in
+  UTF-8, followed by the character, as uqmi meant.
+- `wms_get_raw_message` and empty 8-bit data: the string is terminated even
+  when the message is empty.
+
+None of the WMS commands changes the state of its client, so none needs a
+client of its own.
 
 ## Changing this file
 
