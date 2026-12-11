@@ -161,17 +161,46 @@ The names are the UCI options of `proto qmi`.
 | `roaming` (bool) | allow data while roaming (default true) |
 | `autoconnect` (bool) | reconnect with backoff after a drop (default true) |
 | `mtu` (int) | MTU for the network interface |
+| `v6apn` | APN for the IPv6 session (default: `apn`) |
+| `auth` | `none`, `pap`, `chap` or `both` (case ignored, as uqmi `--auth-type`); not set: none is sent and the modem's default applies |
+| `profile` | 3GPP profile index (1 to 255) to start the session with; not set: the modem's first 3GPP profile, written by uqmid |
+| `v6profile` | profile index for the IPv6 session (default: `profile`) |
+| `modes` | network modes, comma separated, the words of `--set-network-modes`: `all`, `lte`, `umts`, `gsm`, `cdma`, `td-scdma`, `5gnr`; not set: the modem's modes stay |
+| `plmn` | `MCCMNC` (5 or 6 digits) to register to manually; `""` or `"0"` (the `qmi.sh` word) for automatic selection; never given: the selection stays as it is |
+| `timeout` (int) | seconds to wait for registration before `failed`, at most 86400; `0` (default): no limit |
 
-Planned for phase 3, with `proto uqmid` (accepted and ignored until then):
+A value of the wrong form (an unknown `auth` or `modes` word, a profile
+outside 1 to 255, a `plmn` that is not 5 or 6 digits, an APN over 100 bytes
+(3GPP TS 23.003), a username or password over 255 bytes) fails the call
+with `INVALID_ARGUMENT` and changes nothing.
 
-| argument | meaning |
-|---|---|
-| `v6apn` | APN for IPv6 (default: `apn`) |
-| `auth` | `none`, `pap`, `chap`, `both` |
-| `profile`, `v6profile` | modem profile index to use instead of an APN |
-| `modes` | network modes, same words as `--set-network-modes` |
-| `plmn` | `MCCMNC` to register to, `""` for automatic |
-| `timeout` (int) | seconds to wait for registration before `failed` |
+How `up` uses them, in this order (as `qmi.sh` does with uqmi):
+
+1. Profiles. A family uses its configured profile as the modem keeps it.
+   When a family that the `pdptype` asks for has no configured profile,
+   uqmid reads the 3GPP profile list and writes into the first profile the
+   APN of that family, `pdptype`, `username`, `password`, `auth` and
+   `roaming`; when every family has a configured profile, no profile is
+   read or written. `roaming` therefore applies only through the profile
+   uqmid writes.
+2. Network modes (state `poweron`): set system selection preference with
+   the mode preference. A refusal is logged and uqmid goes on, as `qmi.sh`
+   does.
+3. PLMN (state `poweron`): uqmid reads the system selection preference and
+   sets the network selection only when it differs (automatic, or manual
+   with another MCC, MNC or 3-digit MNC). A 6-digit `plmn` also sends the
+   "MNC includes PCS digit" TLV, which uqmi does not. A refusal puts the
+   modem in `failed` with `last_error` `"Unable to set PLMN"` (`qmi.sh`:
+   `PLMN_FAILED`).
+4. Registration (state `netsearch`): with a `timeout`, a modem that is not
+   registered that many seconds after entering `netsearch`, while `up` asks
+   for a session, goes `failed` with `last_error` `"Network registration
+   failed"` (`qmi.sh`: `NETWORK_REGISTRATION_FAILED`). `qmi.sh` waits 10
+   seconds when the option is empty; the protocol handler passes that
+   default, the daemon's default is no limit.
+5. Start network, per family: the family's profile (configured, or the one
+   uqmid wrote), the family's APN when there is one, `auth` when set,
+   `username` and `password` when set, and the IP family.
 
 ```
 ubus call uqmid.modem.wwan configure '{"apn": "internet.example", "pdptype": "ipv4v6"}'
@@ -209,7 +238,9 @@ ubus call uqmid.modem.wwan up
 ```
 Reply: none. `up` fails with `INVALID_ARGUMENT` before the first
 `configure` and with `CONNECTION_FAILED` while the modem is `gone`. `down`
-always succeeds; it also cancels a pending reconnect.
+always succeeds; it also cancels a pending reconnect. `up` while the modem
+is `failed` starts it over from `resync`, as an `ifup` runs `qmi.sh` from
+the start.
 
 `up` is remembered: when the session cannot start or the network drops it,
 uqmid starts it again after 1, 2, 4, ... seconds (at most 64) while
