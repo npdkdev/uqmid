@@ -56,8 +56,11 @@ Read first: `docs/ubus-api.md` ("Conventions", "Per-command methods",
 6. A command that changes the state of the QMI client it is sent on (IP
    family, mux binding, a client reset, indication registration) must run
    on a client of its own, as in uqmi. The list is `own_client` in
-   `uqmid/cmd_table.c` (WDS: `wds_set_ip_family`, `wds_bind_mux`,
-   `wds_reset`). Ask the main thread to add to it on `phase2-base`.
+   `uqmid/cmd_table.c` (`wds_set_ip_family`, `wds_bind_mux`, `wds_reset`,
+   `dms_reset`, `uim_open_logical_channel`).
+   Argument lengths are limited by the engine for every service (1024
+   bytes each, 1536 in all); a field with a smaller limit, such as a
+   string with a one byte length, is checked in the service's handler. Ask the main thread to add to it on `phase2-base`.
 7. Fixtures use made-up values only: no real IMSI, ICCID, IMEI, MSISDN,
    cell id or location.
 8. Commits: `uqmid: <area>: <change>` (or `tests: ...`, `docs: ...`),

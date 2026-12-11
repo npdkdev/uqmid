@@ -199,13 +199,21 @@ in `docs/phase2-parallel.md`.
   `fakeqmi.py`. The WDA answer moved out of `default-modem.json` into
   `tests/fake/wda.py`; the phase 1 tests pass with it.
 - **Commands that change their client get a client of their own.**
-  `--set-ip-family`, `--wds-bind-mux-data-port` and `--wds-reset` changed
+  `--set-ip-family`, `--bind-mux` and `--reset-wds` changed
   only uqmi's own client, which went away when uqmi exited. Sent on
   uqmid's main WDS client the change would stay (found by the wds worker).
   A run with one of them now allocates a WDS client for that run and
-  releases it at the end (`own_client` in `uqmid/cmd_table.c`). Other
-  services may have commands like that; a service branch that finds one
-  adds it to that list on the base branch.
+  releases it at the end (`own_client` in `uqmid/cmd_table.c`). The dms
+  and uim workers added `--reset-dms` and `--uim-channel-open` (a logical
+  channel belongs to the client that opened it; not checked on a modem,
+  case in docs/hardware-test.md from the uim branch).
+- **Argument length limits in the engine** (suggested by the dms worker).
+  The handlers copy strings into a 2048 byte buffer per TLV that aborts
+  when full, and write TLVs into the request without a bound. In uqmi that
+  ended one process; in uqmid it would end the daemon. Each argument is
+  limited to 1024 bytes and a call to 1536, checked before the run is
+  queued; the request buffer grew to 4096 bytes. One byte length fields
+  (PIN, APN, ...) are checked per service.
 - **Upstream bug fixed: `--wda-set-data-format <unknown>`** sent an
   uninitialized link layer protocol. It is now initialized to "unknown", so
   uqmi's own check refuses it with its own text. Not golden-tested, because

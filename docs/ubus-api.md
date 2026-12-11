@@ -44,7 +44,9 @@ Every reply example below uses made-up values.
   client per IP family that carries the data session; those are never used
   by any method in this file, so no method can disturb the data session.
 - Client state: a few uqmi commands change the client they are sent on
-  (`--set-ip-family`, `--wds-bind-mux-data-port`, `--wds-reset`). uqmi sent
+  (`--set-ip-family`, `--bind-mux`, `--reset-wds`,
+  `--reset-dms`, and `--uim-channel-open`, whose channel belongs to the
+  client). uqmi sent
   them on a client of its own that was released when uqmi exited. A run
   (see "Runs") with such a command therefore gets a new client of that
   service for all its steps of that service, released when the run ends;
@@ -336,7 +338,12 @@ Argument errors, before anything is sent:
   argument is a string except bools and `timeout_ms`): `INVALID_ARGUMENT`,
   no data;
 - a value that uqmi's own check refuses: `INVALID_ARGUMENT` with uqmi's
-  text, e.g. `{"error": "Invalid mode (modes: 802.3, raw-ip)"}`.
+  text, e.g. `{"error": "Invalid mode (modes: 802.3, raw-ip)"}`;
+- a string argument longer than 1024 bytes, or more than 1536 bytes of
+  arguments in one call: `INVALID_ARGUMENT`, `{"error": "Invalid
+  argument"}`. The `uqmi` method answers `ok` false with
+  `"Invalid argument"` as the only entry. No uqmi argument needs more;
+  beyond it upstream uqmi could send a broken request or abort.
 
 ```
 ubus call uqmid.modem.wwan nas_get_signal_info
