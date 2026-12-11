@@ -57,12 +57,13 @@ Read first: `docs/ubus-api.md` ("Conventions", "Per-command methods",
    family, mux binding, a client reset, indication registration) must run
    on a client of its own, as in uqmi. The list is `own_client` in
    `uqmid/cmd_table.c` (`wds_set_ip_family`, `wds_bind_mux`, `wds_reset`,
-   `dms_reset`, `uim_open_logical_channel`).
+   `dms_reset`, `uim_open_logical_channel`); ask the main thread to add
+   to it on `phase2-base`.
    A request or an answer that does not fit uqmi's message buffers fails
    in the engine for every service (`"Invalid argument"`, `"Answer too
    large"`) instead of aborting; arguments are capped at 4096 bytes. A
    field with a smaller limit, such as a string with a one byte length,
-   is checked in the service's handler. Ask the main thread to add to it on `phase2-base`.
+   is checked in the service's handler.
 7. Fixtures use made-up values only: no real IMSI, ICCID, IMEI, MSISDN,
    cell id or location.
 8. Commits: `uqmid: <area>: <change>` (or `tests: ...`, `docs: ...`),

@@ -144,7 +144,7 @@ Lifecycle hardening from section 6 of the plan, with tests in
 | logging.h | stderr, passed to syslog by procd |
 | uqmid.proto.sh (4 TODOs) | phase 3, when the protocol handler is rewritten |
 
-## Phase 2: in progress, split for parallel work
+## Phase 2: done (merged on 2026-12-11), split for parallel work
 
 uqmi parity over ubus: one `<service>_<command>` method per uqmi command
 with the same JSON as `uqmi -s`, plus the `uqmi` method for whole command
@@ -251,6 +251,39 @@ gets tight, to reduce: build the policy tables at compile time, release
 libubus's buffer after the object is added, keep the method tables `const`.
 Measured on the build host; the router numbers come from
 `docs/hardware-test.md` (case 12).
+
+### Merged service branches
+
+| branch | commit | what it found and fixed |
+|---|---|---|
+| `phase2-dms` | e7831f0 | PIN, PUK and new PIN over 255 bytes refused; radio interfaces with no name print "unknown" (uqmi crashed) |
+| `phase2-uim` | 5347bfb | golden tests for every uim command; logical channels on a client of their own |
+| `phase2-wds` | 9654a27 | the IP family, mux binding and reset ran on uqmid's main client; profile fields the modem leaves out are left out |
+| `phase2-wms` | e4b2c95 | PDU over-reads in `commands-wms.c` (checked with ASan) |
+| `phase2-nas` | acda273 | values outside uqmi's name tables print "unknown" (uqmi read past the table); asked for the strict golden compare and found the client id timeout, both now on the base |
+
+Whole suite after the merges: 293 tests OK (2026-12-11, `5c0991e`).
+SDK at `5c0991e`: aarch64 266533 bytes (ipk 88462), mipsel 200168 bytes
+(ipk 65914), both rc 0. Native 261192 bytes, idle 252 KB without libc.
+
+Kept as uqmi does, on purpose: a 7-bit SMS text of 7, 15, 23, ... septets
+ends in an extra "@" (uqmi's decoder; found by the wms worker, documented
+in the `wms` service note).
+
+Follow-ups: the WDS APN, username and password have one-byte lengths in
+some messages; strings over 255 bytes there are not checked yet (to do
+with `phase3-configure`).
+
+## Phases 3 to 6: in progress, in parallel
+
+The owner asked on 2026-12-11 to run phases 3 to 6 at the same time with
+as many workers as there are parts. `phase3-base` (from `phase2-base`)
+is kept by the main thread; the parts, the files each owns, the size and
+memory shares and what happens when a branch goes over are in
+`docs/phase3-parallel.md`. Phase 6 starts at once too: only its final
+install check waits for the phase 3 files. SAR and LOC need libqmi's
+JSON from gitlab.freedesktop.org, which this environment can't reach
+yet; the owner was asked to allow it.
 
 ## What phases 3 to 6 need
 
