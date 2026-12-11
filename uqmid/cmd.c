@@ -985,7 +985,9 @@ struct cmd_service_policy {
 	int n;
 };
 
-static struct cmd_service_policy policies[8];
+/* one per service that has methods (7 in phase 2; SAR, LOC and TMD come
+ * in phase 4), and the end marker */
+static struct cmd_service_policy policies[16];
 
 static struct cmd_service_policy *cmd_service_policy(const char *service)
 {
