@@ -320,6 +320,18 @@ Merged part branches:
 | `phase5-events` | `serving_system`, `signal`, `sms_new` events, `subscribe_indications` | merged with dms | see below |
 | `phase4-dms` | `dms_get_ids`, `dms_get_model`, `dms_get_revision`, `dms_get_manufacturer` | 405 OK | 266709 (201677 loaded) / 200280 (153116 loaded) |
 
+| `phase3-proto` | `proto uqmid` on the ubus API, `qmi.sh` hand-over, hotplug, init before netifd | 444 OK | unchanged |
+| `phase6-pkg` | `uqmid` and `uqmi` packages replacing upstream uqmi, `scripts/check-install.sh`, `docs/migration.md` | static install check: 0 failed, client missing | uqmi ipk 47680 (aarch64) |
+| `phase4-loc` | LOC from libqmi 1cad4859 (part): `loc_start`, `loc_stop`, `nmea` event | merged with sar | see below |
+| `phase4-sar` | SAR from libqmi 1cad4859: `sar_get_state`, `sar_set_state` | 470 OK | 266717 (205069 loaded) / 200280 (155740 loaded) |
+| `phase4-nas` | home network, operator name, RF band info, system selection; size kept by the owner | 470 + nas | see below |
+
+The `nmea` glue (main thread, after loc and events): `subscribe_indications`
+takes `nmea` like the always-sent events and changes nothing; the events
+follow `loc_start` and `loc_stop`. Decision: a subscription does not start
+GNSS, because that would power the receiver without an explicit
+`loc_start`.
+
 After the configure, events and dms merges the aarch64 code crossed a
 64 KB page, so the file is back at 266709 bytes (see the 11da6af note);
 the loaded size grew by about 0.6 KB.
