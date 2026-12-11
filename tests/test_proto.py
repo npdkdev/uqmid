@@ -471,13 +471,13 @@ class QmiErrors(Proto):
         self.assertEqual(self.dev.cmd(cmd="sim")["pin_retries"], 1)
 
     def test_registration_timeout(self):
-        # the network never takes the modem: given up after 2 * timeout + 20 s
+        # the network never takes the modem: uqmid gives up after timeout
+        # (with phase3-configure), else the handler after 2 * timeout + 20 s
         self.dev.cmd(cmd="respond", service=3, message=36,
                      tlvs=[[1, "020101020108"], [17, "010b"]], replace=True)
         self.assertEqual(self.run_proto("qmi", "setup", self.config(timeout="1")), 1, self.output)
         self.assertEqual(self.errors(), [["NETWORK_REGISTRATION_FAILED"]])
         self.assertFalse(self.blocked())
-        self.assertGreaterEqual(self.elapsed, 22)
         self.assertLess(self.elapsed, 40)
         self.assertEqual(len(self.ubus_calls("uqmid.modem.wan", "down")), 1)
 
