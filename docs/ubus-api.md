@@ -206,7 +206,15 @@ ubus call uqmid.modem.wwan status
 }
 ```
 
-`ipv4` and `ipv6` are present only for families that are up. `uptime` is
+`ipv4` and `ipv6` are present only for families that are up and whose
+addresses the modem reported; `connected` is true when at least one is.
+
+With `pdptype` `ipv4v6` uqmid runs one session per family, IPv4 on its
+main WDS client and IPv6 on a second one. The modem goes `live` when at
+least one family started; a family that did not start stays down until the
+next start and `last_error` names it (`"IPv6: Call failed"`). When the
+network drops either family, both are stopped and started again as one
+session (reconnect rules under `up`, `down`). `uptime` is
 seconds since the session came up. `last_error` is the last QMI error text
 or a uqmid reason (`"No SIM"`, `"Registration timeout"`, ...).
 
