@@ -87,7 +87,7 @@ define Package/uqmid/install
 		$(1)/lib/netifd/proto/uqmid.sh
 	$(INSTALL_DIR) $(1)/etc/hotplug.d/usbmisc
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/uqmid/uqmid.hotplug.sh \
-		$(1)/etc/hotplug.d/usbmisc/01_uqmid
+		$(1)/etc/hotplug.d/usbmisc/01-uqmid
 	$(INSTALL_DIR) $(1)/etc/init.d
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/uqmid/uqmid.init.sh \
 		$(1)/etc/init.d/uqmid

@@ -152,7 +152,7 @@ static_ipk() { # static_ipk <package dir>
 	ipk_files "$ipk_uqmid" > "$work/uqmid.files"
 	ipk_files "$ipk_uqmi" > "$work/uqmi.files"
 	check_files uqmid "$work/uqmid.files" usr/sbin/uqmid \
-		lib/netifd/proto/uqmid.sh etc/hotplug.d/usbmisc/01_uqmid \
+		lib/netifd/proto/uqmid.sh etc/hotplug.d/usbmisc/01-uqmid \
 		etc/init.d/uqmid
 	check_files uqmi "$work/uqmi.files" sbin/uqmi lib/netifd/proto/qmi.sh
 	if ipk_control "$ipk_uqmi" | grep -q '^Depends:.*\buqmid\b'; then
@@ -429,7 +429,7 @@ fi
 pkg_files uqmid > "$work/uqmid.inst"
 pkg_files uqmi > "$work/uqmi.inst"
 check_files uqmid "$work/uqmid.inst" usr/sbin/uqmid lib/netifd/proto/uqmid.sh \
-	etc/hotplug.d/usbmisc/01_uqmid etc/init.d/uqmid
+	etc/hotplug.d/usbmisc/01-uqmid etc/init.d/uqmid
 check_files uqmi "$work/uqmi.inst" sbin/uqmi lib/netifd/proto/qmi.sh
 while read -r s f; do
 	if grep -qx "$f" "$work/uqmi.inst"; then
@@ -506,7 +506,7 @@ else
 	fail "upstream uqmi's files differ: $(diff "$work/upstream.sums" "$work/back.sums" | tr '\n' ' ')"
 fi
 [ -z "$(pkg_version uqmid)" ] && pass "uqmid is removed" || fail "uqmid is still installed"
-left=$(cd "$R" && ls usr/sbin/uqmid lib/netifd/proto/uqmid.sh etc/hotplug.d/usbmisc/01_uqmid etc/init.d/uqmid etc/rc.d/*uqmid 2>/dev/null)
+left=$(cd "$R" && ls usr/sbin/uqmid lib/netifd/proto/uqmid.sh etc/hotplug.d/usbmisc/01-uqmid etc/init.d/uqmid etc/rc.d/*uqmid 2>/dev/null)
 [ -z "$left" ] && pass "no uqmid file is left" || fail "left behind: $left"
 [ -n "$(pkg_version luci-proto-qmi)" ] && pass "luci-proto-qmi is still installed" || fail "luci-proto-qmi was removed"
 
@@ -523,7 +523,7 @@ fi
 pkg_files uqmid > "$work/uqmid.fresh"
 pkg_files uqmi > "$work/uqmi.fresh"
 check_files uqmid "$work/uqmid.fresh" usr/sbin/uqmid lib/netifd/proto/uqmid.sh \
-	etc/hotplug.d/usbmisc/01_uqmid etc/init.d/uqmid
+	etc/hotplug.d/usbmisc/01-uqmid etc/init.d/uqmid
 check_files uqmi "$work/uqmi.fresh" sbin/uqmi lib/netifd/proto/qmi.sh
 for k in kmod-usb-net-qmi-wwan wwan libtalloc; do
 	[ -n "$(pkg_version $k)" ] && pass "$k came as a dependency" || fail "$k is not installed"

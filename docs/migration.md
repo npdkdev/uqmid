@@ -13,7 +13,7 @@ yet: the cases for that are in `docs/hardware-test.md`.
 
 | package | installs | replaces |
 |---|---|---|
-| `uqmid` | `/usr/sbin/uqmid`, `/lib/netifd/proto/uqmid.sh`, `/etc/hotplug.d/usbmisc/01_uqmid`, `/etc/init.d/uqmid` | nothing |
+| `uqmid` | `/usr/sbin/uqmid`, `/lib/netifd/proto/uqmid.sh`, `/etc/hotplug.d/usbmisc/01-uqmid`, `/etc/init.d/uqmid` | nothing |
 | `uqmi` | `/sbin/uqmi` (a client of uqmid), `/lib/netifd/proto/qmi.sh` (hands `proto qmi` to uqmid) | upstream `uqmi` |
 
 The new `uqmi` package has the same name as upstream's and a higher
