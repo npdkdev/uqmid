@@ -80,6 +80,24 @@ class Engine(GoldenTestCase):
                          (2, {"error": "Missing argument 'value'"}))
         self.assertEqual(self.call("uqmi", {})[0], 2)
 
+    def test_argument_limits(self):
+        # one argument over 1024 bytes, or more than 1536 in all: refused
+        # before anything is sent (uqmi could abort or send a broken request)
+        self.clear()
+        long = "a" * 1025
+        self.assertEqual(self.call("wds_get_profile_list", {"value": long}),
+                         (2, {"error": "Invalid argument"}))
+        rc, reply = self.call("uqmi", {"args": ["--apn", long, "--get-imei"]})
+        self.assertEqual((rc, reply), (0, {"output": [{"value": "Invalid argument"}], "ok": False}))
+        rc, reply = self.call("wds_create_profile", {"value": "3gpp", "apn": "a" * 600,
+                                                     "username": "u" * 600, "password": "p" * 600})
+        self.assertEqual((rc, reply), (2, {"error": "Invalid argument"}))
+        self.assertEqual(self.dev.log(), [])
+
+        # at the limits a request still goes out
+        rc, _ = self.call("uqmi", {"args": ["--apn", "a" * 1024, "--get-imei"]})
+        self.assertEqual(rc, 0)
+
     def test_hidden_command(self):
         # nas_set_system_selection runs only when an option queued it
         self.assertEqual(self.call("nas_set_system_selection", {}),

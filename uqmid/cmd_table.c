@@ -64,6 +64,9 @@ static const char * const own_client[] = {
 	"wds_set_ip_family",
 	"wds_bind_mux",
 	"wds_reset",
+	"dms_reset",
+	/* a logical channel belongs to the client that opened it */
+	"uim_open_logical_channel",
 };
 
 #define __uqmi_command(_name, _optname, _arg, _type) \

@@ -633,8 +633,57 @@ static void cmd_run_next(struct uloop_timeout *t)
 	cmd_schedule(run);
 }
 
+/*
+ * The handlers copy string arguments into a 2048 byte buffer per TLV
+ * (common/qmi-message.c aborts beyond it) and the TLVs into the request
+ * without a bound. uqmi had the same limits, in a process of its own; in
+ * uqmid an abort would take every modem down. These limits keep every
+ * request well inside UQMI_CMD_MSG_LEN, even when a handler doubles the
+ * bytes (hex, UCS-2); no uqmi argument needs more.
+ */
+#define CMD_MAX_ARG	1024
+#define CMD_MAX_ARGS	1536
+
+static bool cmd_args_fit(struct cmd_run *run)
+{
+	size_t total = 0, len;
+	int i;
+
+	for (i = 0; i < run->n_steps; i++) {
+		if (!run->steps[i].arg)
+			continue;
+		len = strlen(run->steps[i].arg);
+		if (len > CMD_MAX_ARG)
+			return false;
+		total += len;
+	}
+	return total <= CMD_MAX_ARGS;
+}
+
 static int cmd_run_queue(struct ubus_context *ctx, struct ubus_request_data *req, struct cmd_run *run)
 {
+	if (!cmd_args_fit(run)) {
+		int ret = UBUS_STATUS_INVALID_ARGUMENT;
+
+		if (run->method < 0) {
+			/* as a refused command: ok false, the error as the only entry */
+			void *entry = blobmsg_open_table(&run->out, NULL);
+
+			blobmsg_add_string(&run->out, "value", "Invalid argument");
+			blobmsg_close_table(&run->out, entry);
+			blobmsg_close_array(&run->out, run->output);
+			blobmsg_add_u8(&run->out, "ok", false);
+			ubus_send_reply(ctx, req, run->out.head);
+			ret = UBUS_STATUS_OK;
+		} else {
+			blob_buf_init(&b, 0);
+			blobmsg_add_string(&b, "error", "Invalid argument");
+			ubus_send_reply(ctx, req, b.head);
+		}
+		talloc_free(run);
+		return ret;
+	}
+
 	if (n_queued >= CMD_MAX_QUEUED) {
 		talloc_free(run);
 		blob_buf_init(&b, 0);
