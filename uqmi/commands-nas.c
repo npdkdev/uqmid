@@ -1166,37 +1166,90 @@ cmd_nas_set_band_preference_prepare(struct qmi_dev *qmi, struct qmi_request *req
 	return do_sel_network();
 }
 
+/*
+ * Band numbers, comma separated, into a mask (bit n is band n + 1) of
+ * words 64 bit words. Empty items are skipped. Returns the highest band
+ * number given, 0 when the list is empty or not valid.
+ */
+static unsigned long
+nas_parse_bands(char *arg, uint64_t *mask, unsigned int words)
+{
+	unsigned long band, max = 0;
+	char *word, *err;
+
+	for (word = strtok(arg, ","); word; word = strtok(NULL, ",")) {
+		if (!isdigit((unsigned char) *word))
+			return 0;
+		band = strtoul(word, &err, 10);
+		if (*err || band < 1 || band > words * 64)
+			return 0;
+		if (band > max)
+			max = band;
+		band--;
+		mask[band / 64] |= 1ULL << (band % 64);
+	}
+	return max;
+}
+
 #define cmd_nas_set_lte_bands_cb no_cb
 static enum qmi_cmd_result
 cmd_nas_set_lte_bands_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg, char *arg)
 {
 	uint64_t mask[4] = {};
-	bool extended = false;
-	char *word, *err;
+	unsigned long max = nas_parse_bands(arg, mask, 4);
 
-	for (word = strtok(arg, ","); word; word = strtok(NULL, ",")) {
-		unsigned long band;
-
-		if (!isdigit((unsigned char) *word))
-			return uqmi_add_error("Invalid LTE band");
-		band = strtoul(word, &err, 10);
-		if (*err || band < 1 || band > 256)
-			return uqmi_add_error("Invalid LTE band");
-		band--;
-		mask[band / 64] |= 1ULL << (band % 64);
-		if (band >= 64)
-			extended = true;
-	}
-	if (!mask[0] && !mask[1] && !mask[2] && !mask[3])
+	if (!max)
 		return uqmi_add_error("Invalid LTE band");
 
-	if (extended) {
+	if (max > 64) {
 		sel_req.set.extended_lte_band_preference = 1;
 		memcpy(&sel_req.data.extended_lte_band_preference, mask, sizeof(mask));
 	} else {
 		qmi_set(&sel_req, lte_band_preference, mask[0]);
 	}
 	return do_sel_network();
+}
+
+/* NR bands n1 to n512: TLV 0x2f (SA) and 0x30 (NSA), 8 x 64 bit each */
+static enum qmi_cmd_result
+nas_set_nr5g_bands(char *arg, void *dst)
+{
+	uint64_t mask[8] = {};
+
+	if (!nas_parse_bands(arg, mask, 8))
+		return uqmi_add_error("Invalid NR5G band");
+	memcpy(dst, mask, sizeof(mask));
+	return do_sel_network();
+}
+
+#define cmd_nas_set_nr5g_sa_bands_cb no_cb
+static enum qmi_cmd_result
+cmd_nas_set_nr5g_sa_bands_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg, char *arg)
+{
+	sel_req.set.nr5g_sa_band_preference = 1;
+	return nas_set_nr5g_bands(arg, &sel_req.data.nr5g_sa_band_preference);
+}
+
+#define cmd_nas_set_nr5g_nsa_bands_cb no_cb
+static enum qmi_cmd_result
+cmd_nas_set_nr5g_nsa_bands_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg, char *arg)
+{
+	sel_req.set.nr5g_nsa_band_preference = 1;
+	return nas_set_nr5g_bands(arg, &sel_req.data.nr5g_nsa_band_preference);
+}
+
+/* the band numbers of a mask of n bands, as an array named name */
+static void
+nas_add_bands(const char *name, const uint64_t *mask, int n)
+{
+	void *a;
+	int i;
+
+	a = blobmsg_open_array(&status, name);
+	for (i = 0; i < n; i++)
+		if (mask[i / 64] & (1ULL << (i % 64)))
+			blobmsg_add_u32(&status, NULL, i + 1);
+	blobmsg_close_array(&status, a);
 }
 
 static void
@@ -1233,12 +1286,14 @@ cmd_nas_get_system_selection_cb(struct qmi_dev *qmi, struct qmi_request *req, st
 			mask = &res.data.extended_lte_band_preference.mask_low;
 			n = 256;
 		}
-		a = blobmsg_open_array(&status, "lte_band_preference");
-		for (i = 0; i < n; i++)
-			if (mask[i / 64] & (1ULL << (i % 64)))
-				blobmsg_add_u32(&status, NULL, i + 1);
-		blobmsg_close_array(&status, a);
+		nas_add_bands("lte_band_preference", mask, n);
 	}
+	if (res.set.nr5g_sa_band_preference)
+		nas_add_bands("nr5g_sa_band_preference",
+			      &res.data.nr5g_sa_band_preference.mask_0, 512);
+	if (res.set.nr5g_nsa_band_preference)
+		nas_add_bands("nr5g_nsa_band_preference",
+			      &res.data.nr5g_nsa_band_preference.mask_0, 512);
 	if (res.set.roaming_preference) {
 		const char *s;
 

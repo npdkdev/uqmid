@@ -143,11 +143,16 @@ def rf_bandwidths(*bws):
                    b"".join(struct.pack("<bI", *b) for b in bws)).hex()]
 
 
-def lte_mask(*bands):
-    m = [0, 0, 0, 0]
+def lte_mask(*bands, words=4):
+    m = [0] * words
     for b in bands:
         m[(b - 1) // 64] |= 1 << ((b - 1) % 64)
     return m
+
+
+def nr_mask(*bands):
+    """NR5G band TLV masks: 8 x u64, bit n is band n + 1"""
+    return lte_mask(*bands, words=8)
 
 
 NORMAL = {
@@ -412,7 +417,7 @@ class Nas(EnvTestCase):
     # --- system selection: get ----------------------------------------
 
     def selection(self, modes=MODES_ALL, bands="2000000400e80380", lte=(1, 3, 7, 20),
-                  roaming="any", network="automatic"):
+                  roaming="any", network="automatic", nr_sa=None, nr_nsa=None):
         e = []
         if modes is not None:
             e.append(("mode_preference", list(modes)))
@@ -420,6 +425,10 @@ class Nas(EnvTestCase):
             e.append(("band_preference", bands))
         if lte is not None:
             e.append(("lte_band_preference", list(lte)))
+        if nr_sa is not None:
+            e.append(("nr5g_sa_band_preference", list(nr_sa)))
+        if nr_nsa is not None:
+            e.append(("nr5g_nsa_band_preference", list(nr_nsa)))
         if roaming is not None:
             e.append(("roaming_preference", roaming))
         if network is not None:
@@ -452,6 +461,21 @@ class Nas(EnvTestCase):
         self.fake_nas(selection={"lte_band_preference": 0})
         self.method("nas_get_system_selection", None,
                     self.selection(bands="ffffffffffffffff", lte=()))
+
+    def test_get_system_selection_nr5g(self):
+        # NR bands from TLV 0x2c (SA) and 0x2d (NSA), n1 to n512
+        self.fake_nas(selection={"nr5g_sa": nr_mask(1, 78, 512),
+                                 "nr5g_nsa": nr_mask(41, 77, 78, 257)})
+        expect = self.selection(nr_sa=(1, 78, 512), nr_nsa=(41, 77, 78, 257))
+        self.method("nas_get_system_selection", None, expect)
+        ok, out = self.uqmi("--get-system-selection")
+        self.assertEqual((ok, out), (True, [(None, expect)]))
+        # one of them, and an empty mask
+        self.fake_nas(selection={"nr5g_sa": None, "nr5g_nsa": nr_mask()})
+        self.method("nas_get_system_selection", None, self.selection(nr_nsa=()))
+        self.fake_nas(selection={"nr5g_sa": [(1 << 64) - 1] * 8, "nr5g_nsa": None})
+        self.method("nas_get_system_selection", None,
+                    self.selection(nr_sa=range(1, 513)))
 
     def test_get_system_selection_roaming_network(self):
         for value, name in ((1, "off"), (2, "only"), (3, "not_flashing"), (0xff, "any"),
@@ -511,6 +535,64 @@ class Nas(EnvTestCase):
             self.method("nas_set_system_selection", {"lte_bands": value},
                         {"error": "Invalid LTE band"}, rc=2)
         self.assertEqual(self.sent(), [])
+
+    def test_set_nr5g_bands(self):
+        self.fake_nas(selection={"nr5g_sa": nr_mask(78), "nr5g_nsa": nr_mask(78)})
+        for arg, tlv, field in (("nr5g_sa_bands", 0x2f, "nr5g_sa_band_preference"),
+                                ("nr5g_nsa_bands", 0x30, "nr5g_nsa_band_preference")):
+            for value, bands in (("78", [78]), ("1,3,28,41,78", [1, 3, 28, 41, 78]),
+                                 ("1,,3", [1, 3]), ("512,257,65", [65, 257, 512]),
+                                 ("64,65", [64, 65])):
+                self.method("nas_set_system_selection", {arg: value})
+                self.assertEqual(self.sent(), [(SET_SYSTEM_SELECTION,
+                                                 [[tlv, h("<8Q", *nr_mask(*bands))]])],
+                                 (arg, value))
+                reply = self.method("nas_get_system_selection")
+                self.assertEqual(reply[field], bands)
+        ok, out = self.uqmi("--nr5g-sa-bands", "78,79", "--nr5g-nsa-bands", "77")
+        self.assertEqual((ok, out), (True, []))
+        self.assertEqual(self.sent(), [(SET_SYSTEM_SELECTION, [
+            [0x2f, h("<8Q", *nr_mask(78, 79))], [0x30, h("<8Q", *nr_mask(77))]])])
+        reply = self.method("nas_get_system_selection")
+        self.assertEqual((reply["nr5g_sa_band_preference"],
+                          reply["nr5g_nsa_band_preference"]), ([78, 79], [77]))
+
+    def test_set_nr5g_bands_invalid(self):
+        for arg in ("nr5g_sa_bands", "nr5g_nsa_bands"):
+            for value in ("", ",", "0", "513", "n78", "a", "1,x", " 1", "+1", "-1",
+                          "1.5", "78 "):
+                self.method("nas_set_system_selection", {arg: value},
+                            {"error": "Invalid NR5G band"}, rc=2)
+        # a bad list refuses the whole call, the good arguments too
+        self.method("nas_set_system_selection",
+                    {"set_network_modes": "lte", "nr5g_sa_bands": "78", "nr5g_nsa_bands": "x"},
+                    {"error": "Invalid NR5G band"}, rc=2)
+        self.assertEqual(self.sent(), [])
+        ok, out = self.uqmi("--nr5g-sa-bands", "0")
+        self.assertEqual((ok, out), (False, [(None, "Invalid NR5G band")]))
+        self.assertEqual(self.sent(), [])
+
+    def test_set_nr5g_combined(self):
+        # one request with the other selections, in TLV order
+        self.method("nas_set_system_selection", {
+            "nr5g_nsa_bands": "78", "set_network_modes": "lte,5gnr", "nr5g_sa_bands": "41,78",
+            "lte_bands": "3"})
+        self.assertEqual(self.sent(), [(SET_SYSTEM_SELECTION, [
+            [0x11, "5000"], [0x15, h("<Q", lte_mask(3)[0])],
+            [0x2f, h("<8Q", *nr_mask(41, 78))], [0x30, h("<8Q", *nr_mask(78))]])])
+        self.method("nas_set_plmn", {"nr5g_sa_bands": "78", "mcc": "0", "mnc": "0"})
+        self.assertEqual(self.sent(), [(SET_SYSTEM_SELECTION, [
+            [0x16, "0000000000"], [0x2f, h("<8Q", *nr_mask(78))]])])
+        self.method("nas_set_system_selection", {"set_network_modes": "lte"})
+        self.assertEqual(self.sent(), [(SET_SYSTEM_SELECTION, [[0x11, "1000"]])])
+
+    def test_set_nr5g_on_modem_without_nr(self):
+        # the fake modem starts without 5G NR: the TLV is sent, the modem
+        # keeps nothing and get leaves both NR lists out
+        self.method("nas_set_system_selection", {"nr5g_sa_bands": "78"})
+        self.assertEqual(self.sent(), [(SET_SYSTEM_SELECTION,
+                                         [[0x2f, h("<8Q", *nr_mask(78))]])])
+        self.method("nas_get_system_selection", None, self.selection())
 
     def test_set_combined(self):
         # one request with every selection of the call, in TLV order
