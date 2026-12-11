@@ -1,0 +1,10 @@
+{
+  "_comment": "Elementary files of a made-up SIM for tests/fake/uim.py (test_methods_uim.py). Nothing here is a real IMSI, ICCID or MSISDN.",
+  "files": [
+    {"session": 0, "path": "3f007fff", "file_id": "6f07", "data": "080910101032547698"},
+    {"session": 0, "path": "3f007fff", "file_id": "6fad", "data": "00000002", "sw": "9000"},
+    {"session": 0, "path": "3f007fff", "file_id": "6f46", "data": "00466f6f4e6574ffffffffffffffffff"},
+    {"session": 6, "path": "3f00", "file_id": "2fe2", "data": "98001032547698103214"},
+    {"session": 7, "path": "3f00", "file_id": "2fe2", "data": "98001032547698103296", "sw": "6282"}
+  ]
+}
