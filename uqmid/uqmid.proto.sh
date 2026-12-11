@@ -212,7 +212,19 @@ uqmid_setup() {
 	# the modem that has this device, else a new one named after the interface
 	uqmid_find_modem "$device" "$d" || {
 		name="$interface"
-		ubus call "uqmid.modem.$name" remove > /dev/null 2>&1
+		# a modem of this name on another device makes room (it goes
+		# away in the background)
+		ubus list "uqmid.modem.$name" > /dev/null 2>&1 && {
+			json_init
+			json_add_string name "$name"
+			ubus call uqmid remove_modem "$(json_dump)" > /dev/null 2>&1
+			waited=0
+			while ubus list "uqmid.modem.$name" > /dev/null 2>&1 && [ "$waited" -lt 10 ]; do
+				sleep 1
+				waited=$((waited + 1))
+			done
+			waited=0
+		}
 		json_init
 		json_add_string name "$name"
 		json_add_string device "$device"
