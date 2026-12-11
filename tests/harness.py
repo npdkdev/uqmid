@@ -222,8 +222,10 @@ class Env:
 class EnvTestCase(unittest.TestCase):
     def setUp(self):
         self.env = Env()
+        # a cleanup also runs when setUp fails, so no ubusd is left behind
+        self.addCleanup(self.close_env)
 
-    def tearDown(self):
+    def close_env(self):
         if os.environ.get("UQMID_TEST_VERBOSE"):
             print(self.env.uqmid_output())
         self.env.close()

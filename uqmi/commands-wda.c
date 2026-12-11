@@ -51,7 +51,7 @@ static struct {
 	uint32_t max_datagrams_ul;
 	QmiWdaDataAggregationProtocol aggregation_protocol_ul;
 	int8_t flow_control;
-} wda_aggregation_info = {
+} wda_aggregation_info UQMI_CMD_STATE = {
 	.max_size_dl = 0,
 	.max_datagrams_dl = 0,
 	.aggregation_protocol_dl = QMI_WDA_DATA_AGGREGATION_PROTOCOL_DISABLED,
@@ -86,7 +86,8 @@ cmd_wda_set_data_format_send(struct qmi_msg *msg, QmiWdaLinkLayerProtocol link_l
 static enum qmi_cmd_result
 cmd_wda_set_data_format_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg, char *arg)
 {
-	QmiWdaLinkLayerProtocol link_layer_proto;
+	/* upstream left this unset: an unknown name sent stack garbage */
+	QmiWdaLinkLayerProtocol link_layer_proto = QMI_WDA_LINK_LAYER_PROTOCOL_UNKNOWN;
 	int i;
 
 	for (i = 0; i < ARRAY_SIZE(link_modes); i++) {

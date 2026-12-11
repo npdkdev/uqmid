@@ -41,6 +41,7 @@
 #define T_RETRY_S 5
 /* longest wait between reconnects after the session failed or dropped */
 #define T_RECONNECT_MAX_S 64
+#define QMI_WDA_SET_DATA_FORMAT 0x0020
 
 /* Timeout number */
 
@@ -263,14 +264,13 @@ static void get_manuf_cb(struct qmi_service *service, struct qmi_request *req, s
 	ret = msg ? qmi_parse_dms_get_manufacturer_response(msg, &res) : req->ret;
 
 	if (ret) {
-		/* FIXME: No manufacturer. Ignoring */
+		/* not needed to connect: dump shows it empty */
 		modem_log(modem, LOGL_ERROR, "Failed to get a manufacturer.");
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_MANUFACTURER, NULL);
 		return;
 	}
 
 	if (!res.data.manufacturer) {
-		/* FIXME: No manufacturer */
 		modem_log(modem, LOGL_ERROR, "Got empty manufacturer.");
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_MANUFACTURER, NULL);
 		return;
@@ -292,14 +292,13 @@ static void get_model_cb(struct qmi_service *service, struct qmi_request *req, s
 	ret = msg ? qmi_parse_dms_get_model_response(msg, &res) : req->ret;
 
 	if (ret) {
-		/* FIXME: No model. Ignoring */
+		/* not needed to connect: dump shows it empty */
 		modem_log(modem, LOGL_ERROR, "Failed to get a model.");
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_MODEL, NULL);
 		return;
 	}
 
 	if (!res.data.model) {
-		/* FIXME: No model */
 		modem_log(modem, LOGL_ERROR, "Got empty model.");
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_MODEL, NULL);
 		return;
@@ -321,14 +320,13 @@ static void get_revision_cb(struct qmi_service *service, struct qmi_request *req
 	ret = msg ? qmi_parse_dms_get_revision_response(msg, &res) : req->ret;
 
 	if (ret) {
-		/* FIXME: No revision. Ignoring */
+		/* not needed to connect: dump shows it empty */
 		modem_log(modem, LOGL_ERROR, "Failed to get a revision.");
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_REVISION, NULL);
 		return;
 	}
 
 	if (!res.data.revision) {
-		/* FIXME: No revision */
 		modem_log(modem, LOGL_ERROR, "Got empty revision.");
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_REVISION, NULL);
 		return;
@@ -350,7 +348,7 @@ static void get_ids_cb(struct qmi_service *service, struct qmi_request *req, str
 	ret = msg ? qmi_parse_dms_get_ids_response(msg, &res) : req->ret;
 
 	if (ret) {
-		/* FIXME: No revision. Ignoring */
+		/* not needed to connect: dump shows them empty */
 		modem_log(modem, LOGL_ERROR, "Failed to get a IMEI.");
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_IMEI, NULL);
 		return;
@@ -467,7 +465,7 @@ static void dms_set_operating_mode_cb(struct qmi_service *service, struct qmi_re
 		return;
 	}
 
-	/* TODO: we should request the state again to validate the modem is following our request. */
+	/* POWERON reads the mode back before it goes on */
 	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_POWERSET, 0);
 }
 
@@ -509,9 +507,17 @@ static void modem_st_poweroff(struct osmo_fsm_inst *fi, uint32_t event, void *da
 static void modem_st_wait_uim_onenter(struct osmo_fsm_inst *fi, uint32_t old_state)
 {
 	struct modem *modem = fi->priv;
+	const char *error = sim_fsm_error(modem);
 
-	if (modem->sim.fi->state == SIM_ST_READY)
+	if (modem->sim.fi->state == SIM_ST_READY) {
 		osmo_fsm_inst_state_chg(fi, MODEM_ST_CONFIGURE_MODEM, 0, 0);
+		return;
+	}
+	/* say why we wait, see docs/ubus-api.md */
+	if (error) {
+		uqmid_modem_set_last_error(modem, error);
+		modem->sim.error_set = true;
+	}
 }
 
 static void modem_st_wait_uim(struct osmo_fsm_inst *fi, uint32_t event, void *data)
@@ -534,7 +540,7 @@ static void wds_modify_profile_cb(struct qmi_service *service, struct qmi_reques
 	if (req->ret) {
 		modem_log(modem, LOGL_INFO, "Failed to modify profile list. Status %d/%s.", req->ret,
 			  uqmid_error_str(req->ret));
-		/* FIXME: add extended profile error */
+		/* go on with the profile as it is: start network then names the error */
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_MODIFIED_PROFILE, (void *)err);
 		return;
 	}
@@ -592,20 +598,7 @@ static void modem_st_configure_modem_onenter(struct osmo_fsm_inst *fi, uint32_t 
 	struct modem *modem = fi->priv;
 	struct qmi_service *wds = uqmi_service_find(modem->qmi, QMI_SERVICE_WDS);
 
-	switch (modem->config.pdp_type) {
-	case QMI_WDS_PDP_TYPE_IPV4:
-		modem->qmi->wds.ip_family = QMI_WDS_IP_FAMILY_IPV4;
-		break;
-	/* FIXME: add support for IPV4/IPV6 dual stack */
-	case QMI_WDS_PDP_TYPE_IPV4_OR_IPV6:
-	case QMI_WDS_PDP_TYPE_IPV6:
-		modem->qmi->wds.ip_family = QMI_WDS_IP_FAMILY_IPV6;
-		break;
-	default:
-		modem->qmi->wds.ip_family = QMI_WDS_IP_FAMILY_UNSPECIFIED;
-		break;
-	}
-
+	/* the IP family of each session is set on its client in START_IFACE */
 	tx_wds_get_profile_list(modem, wds, wds_get_profile_list_cb);
 }
 
@@ -621,7 +614,7 @@ static void modem_st_configure_modem(struct osmo_fsm_inst *fi, uint32_t event, v
 	switch (event) {
 	case MODEM_EV_RX_GET_PROFILE_LIST:
 		if (data) {
-			/* FIXME: create a profile when the modem has none */
+			/* qmi.sh creates no profile either; see docs/status.md */
 			modem_log(modem, LOGL_ERROR, "No 3GPP profile to put the APN in");
 			uqmid_modem_set_last_error(modem, "Modem has no 3GPP profile");
 			osmo_fsm_inst_state_chg(fi, MODEM_ST_FAILED, 0, 0);
@@ -636,7 +629,7 @@ static void modem_st_configure_modem(struct osmo_fsm_inst *fi, uint32_t event, v
 		osmo_fsm_inst_state_chg(fi, MODEM_ST_CONFIGURE_KERNEL, T_DEFAULT_S, 0);
 		break;
 	}
-	/* TODO: check if this is the default profile! */
+	/* start network names the profile index, so it need not be the default */
 }
 
 static void wda_set_data_format_cb(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg)
@@ -665,14 +658,25 @@ static void wda_set_data_format_cb(struct qmi_service *service, struct qmi_reque
 		return;
 	}
 
-	/* currently uqmid only supports raw-ip */
+	/* uqmid only uses raw-ip, see docs/status.md */
 	if (res.data.link_layer_protocol != QMI_WDA_LINK_LAYER_PROTOCOL_RAW_IP) {
-		modem_log(modem, LOGL_ERROR, "Failed to set data format. Link layer protocol TLV missing");
+		modem_log(modem, LOGL_ERROR, "Failed to set data format. The modem chose link layer protocol %d, not raw-ip",
+			  res.data.link_layer_protocol);
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_FAILED, NULL);
 		return;
 	}
 
 	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_SUCCEED, (void *)(long)le16_to_cpu(msg->svc.message));
+}
+
+/* the kernel interface or the data format could not be set: give up */
+static void modem_kernel_failed(struct osmo_fsm_inst *fi, const char *reason, int err)
+{
+	struct modem *modem = fi->priv;
+
+	modem_log(modem, LOGL_ERROR, "%s. err %d", reason, err);
+	uqmid_modem_set_last_error(modem, reason);
+	osmo_fsm_inst_state_chg(fi, MODEM_ST_FAILED, 0, 0);
 }
 
 /* Configure the kernel network interface */
@@ -686,16 +690,15 @@ static void modem_st_configure_kernel_onenter(struct osmo_fsm_inst *fi, uint32_t
 		return;
 	}
 
-	/* when using raw-ip later with QMAP support, ensure the mtu is at the maximum of the USB transfer */
 	int ret = wwan_refresh_device(modem);
 	if (ret) {
-		modem_log(modem, LOGL_ERROR, "Failed to get wwan device. err %d", ret);
+		modem_kernel_failed(fi, "Failed to find the network interface", ret);
 		return;
 	}
 
 	ret = wwan_ifupdown(modem->wwan.dev, 0);
 	if (ret) {
-		modem_log(modem, LOGL_ERROR, "Failed to bring down wwan device. err %d", ret);
+		modem_kernel_failed(fi, "Failed to bring the network interface down", ret);
 		return;
 	}
 
@@ -703,13 +706,13 @@ static void modem_st_configure_kernel_onenter(struct osmo_fsm_inst *fi, uint32_t
 	modem->wwan.config.raw_ip = false;
 	ret = wwan_set_configuration(modem->wwan.sysfs, &modem->wwan.config);
 	if (ret) {
-		modem_log(modem, LOGL_ERROR, "Failed to set qmi configuration. err %d", ret);
+		modem_kernel_failed(fi, "Failed to set the qmi_wwan configuration", ret);
 		return;
 	}
 
 	ret = wwan_set_mtu(modem->wwan.dev, 1500);
 	if (ret) {
-		modem_log(modem, LOGL_ERROR, "Failed to set mtu. err %d", ret);
+		modem_kernel_failed(fi, "Failed to set the MTU", ret);
 		return;
 	}
 
@@ -717,13 +720,13 @@ static void modem_st_configure_kernel_onenter(struct osmo_fsm_inst *fi, uint32_t
 	modem->wwan.config.raw_ip = true;
 	ret = wwan_set_configuration(modem->wwan.sysfs, &modem->wwan.config);
 	if (ret) {
-		modem_log(modem, LOGL_ERROR, "Failed to set qmi configuration (final). err %d", ret);
+		modem_kernel_failed(fi, "Failed to set raw-ip on the network interface", ret);
 		return;
 	}
 
 	ret = wwan_ifupdown(modem->wwan.dev, 1);
 	if (ret) {
-		modem_log(modem, LOGL_ERROR, "Failed to bring up wwan device. err %d", ret);
+		modem_kernel_failed(fi, "Failed to bring the network interface up", ret);
 		return;
 	}
 
@@ -737,12 +740,14 @@ static void modem_st_configure_kernel(struct osmo_fsm_inst *fi, uint32_t event, 
 
 	switch (event) {
 	case MODEM_EV_RX_SUCCEED:
-		/* Wrong message handler */
-		/* TODO: generate and use WDA Message defines */
-		if (msg != 0x0020)
+		/* only the set data format answer moves on */
+		if (msg != QMI_WDA_SET_DATA_FORMAT)
 			break;
 
 		osmo_fsm_inst_state_chg(fi, MODEM_ST_POWERON, 0, 0);
+		break;
+	case MODEM_EV_RX_FAILED:
+		modem_kernel_failed(fi, "Failed to set the data format", 0);
 		break;
 	}
 }
@@ -833,7 +838,7 @@ static void nas_force_search_cb(struct qmi_service *service, struct qmi_request 
 	if (req->ret) {
 		modem_log(modem, LOGL_INFO, "Failed to force a network search. Status %d/%s", req->ret,
 			  uqmid_error_str(req->ret));
-		/* FIXME: charge timer */
+		/* NETSEARCH asks again in 5 s */
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_FAILED, NULL);
 		return;
 	}
@@ -848,7 +853,7 @@ static void modem_st_netsearch_onenter(struct osmo_fsm_inst *fi, uint32_t old_st
 
 static void modem_st_netsearch(struct osmo_fsm_inst *fi, uint32_t event, void *data)
 {
-	/* TODO: register to internal indications */
+	/* polls serving system; the indication comes with the events (phase 5) */
 	struct modem *modem = fi->priv;
 	struct qmi_service *nas = uqmi_service_find(modem->qmi, QMI_SERVICE_NAS);
 
@@ -1232,10 +1237,10 @@ static void wds_get_current_settings_cb(struct qmi_service *service, struct qmi_
 
 	ret = msg ? qmi_parse_wds_get_current_settings_response(msg, &res) : req->ret;
 	if (ret) {
-		/* FIXME: retry; the session stays up without addresses */
+		/* without addresses netifd can't use the session: start it again */
 		modem_log(modem, LOGL_ERROR, "%s: failed to get the current settings: %d/%s", bearer_name(idx), ret,
 			  uqmid_error_str(ret));
-		uqmid_modem_set_last_error(modem, "Failed to get the current settings");
+		modem_session_lost(modem->fi, "Failed to get the current settings");
 		return;
 	}
 
@@ -1519,8 +1524,8 @@ static const struct osmo_fsm_state modem_states[] = {
 		.onenter = modem_st_configure_modem_onenter,
 	},
 	[MODEM_ST_CONFIGURE_KERNEL] = {
-		.in_event_mask = S(MODEM_EV_RX_SUCCEED),
-		.out_state_mask = S(MODEM_ST_POWERON) | LIFECYCLE_STATES,
+		.in_event_mask = S(MODEM_EV_RX_SUCCEED) | S(MODEM_EV_RX_FAILED),
+		.out_state_mask = S(MODEM_ST_POWERON) | S(MODEM_ST_FAILED) | LIFECYCLE_STATES,
 		.name = "CONFIGURE_KERNEL",
 		.action = modem_st_configure_kernel,
 		.onenter = modem_st_configure_kernel_onenter,

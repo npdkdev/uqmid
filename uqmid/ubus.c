@@ -21,6 +21,7 @@
 #include "qmi-enums-wds.h"
 
 #include <arpa/inet.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -34,6 +35,7 @@
 #include "utils.h"
 
 #include "ubus.h"
+#include "cmd.h"
 
 struct ubus_context *ubus_ctx = NULL;
 static struct blob_buf b;
@@ -49,8 +51,7 @@ static void uqmid_ubus_add_fd(void)
 static int uqmid_handle_restart(struct ubus_context *ctx, struct ubus_object *obj, struct ubus_request_data *req,
 				const char *method, struct blob_attr *msg)
 {
-	/* TODO: netifd is calling itself via exec, unsure if we need this also.
-	uqmid_restart(); */
+	/* uqmid never spawns or execs a process (docs/plan.md): nothing to do */
 	return 0;
 }
 
@@ -156,7 +157,9 @@ static int add_modem(struct ubus_context *ctx, struct ubus_object *obj, struct u
 		if (!strcmp(driver, "qmi")) {
 			/* default */
 		} else if (!strcmp(driver, "mbim")) {
-			qmi_over_mbim = true;
+			/* QMI over MBIM is not done yet, see docs/status.md */
+			LOG_ERROR("ubus add_modem: driver mbim is not supported yet.");
+			return UBUS_STATUS_NOT_SUPPORTED;
 		} else {
 			LOG_ERROR("ubus add_modem: invalid driver. Valid qmi or mbim.");
 			return UBUS_STATUS_INVALID_ARGUMENT;
@@ -584,7 +587,7 @@ static void modem_get_opmode_cb(void *data, int opmode_err, int opmode)
 		blob_buf_init(&b, 0);
 		blobmsg_add_u16(&b, "opmode", opmode & 0xff);
 	}
-	/* TODO: add additional opmode as str */
+	/* the string form comes with dms_get_operating_mode (uqmi parity) */
 	ubus_send_reply(ubus_ctx, req, b.head);
 	ubus_complete_deferred_request(ubus_ctx, req, 0);
 	free(req);
@@ -683,7 +686,7 @@ static int modem_dump_state(struct ubus_context *ctx, struct ubus_object *obj, s
 	blob_add_addr(&b, "dns1", (struct sockaddr *)&dns->dns1);
 	blob_add_addr(&b, "dns2", (struct sockaddr *)&dns->dns2);
 	/* sim */
-	/* TODO: add human readable enum values */
+	/* sim_state_name below is the readable form */
 	blobmsg_add_u16(&b, "sim_state", modem->sim.state);
 	blobmsg_add_string(&b, "sim_state_name",  osmo_fsm_inst_state_name(modem->sim.fi));
 	blobmsg_add_u8(&b, "sim_use_upin", modem->sim.use_upin);
@@ -709,7 +712,37 @@ static struct ubus_method modem_instance_object_methods[] = {
 static struct ubus_object_type modem_instance_object_type =
 	UBUS_OBJECT_TYPE("uqmid_modem_instance", modem_instance_object_methods);
 
-/* TODO: rename modem, modem instance */
+/* the methods above plus the uqmi commands (cmd.c) */
+static struct ubus_method *modem_methods;
+static int n_modem_methods;
+
+static int uqmid_ubus_modem_methods_init(void)
+{
+	const struct ubus_method *cmds;
+	int n_cmds, ret;
+
+	if (modem_methods)
+		return 0;
+
+	ret = uqmid_cmd_init();
+	if (ret)
+		return ret;
+
+	n_cmds = uqmid_cmd_methods(&cmds);
+	n_modem_methods = ARRAY_SIZE(modem_instance_object_methods) + n_cmds;
+	modem_methods = calloc(n_modem_methods, sizeof(*modem_methods));
+	if (!modem_methods)
+		return -ENOMEM;
+
+	memcpy(modem_methods, modem_instance_object_methods, sizeof(modem_instance_object_methods));
+	memcpy(modem_methods + ARRAY_SIZE(modem_instance_object_methods), cmds, n_cmds * sizeof(*cmds));
+	modem_instance_object_type.methods = modem_methods;
+	modem_instance_object_type.n_methods = n_modem_methods;
+
+	return 0;
+}
+
+/* uqmid.modem.* is a namespace only; each modem has its own object */
 static struct ubus_method modem_object_methods[] = {};
 
 static struct ubus_object_type modem_object_type = UBUS_OBJECT_TYPE("uqmid_modem", modem_object_methods);
@@ -730,8 +763,8 @@ int uqmid_ubus_modem_add(struct modem *modem)
 
 	obj->name = talloc_asprintf(modem, "%s.modem.%s", main_object.name, modem->name);
 	obj->type = &modem_instance_object_type;
-	obj->methods = modem_instance_object_methods;
-	obj->n_methods = ARRAY_SIZE(modem_instance_object_methods);
+	obj->methods = modem_methods;
+	obj->n_methods = n_modem_methods;
 	if ((ret = ubus_add_object(ubus_ctx, &modem->ubus))) {
 		LOG_ERROR("failed to publish ubus object for modem '%s' (ret = %d).\n", modem->name, ret);
 		talloc_free((void *)obj->name);
@@ -745,6 +778,10 @@ int uqmid_ubus_modem_add(struct modem *modem)
 int uqmid_ubus_init(const char *path)
 {
 	int ret;
+
+	ret = uqmid_ubus_modem_methods_init();
+	if (ret)
+		return ret;
 
 	ubus_path = path;
 	ubus_ctx = ubus_connect(path);

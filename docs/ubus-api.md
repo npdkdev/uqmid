@@ -29,13 +29,29 @@ Every reply example below uses made-up values.
 | `UNKNOWN_ERROR` (9) | the modem answered with a QMI error | uqmi's text, e.g. `"Not supported"` |
 | `TIMEOUT` (7) | no answer within `timeout_ms` | `"Request timed out"` |
 | `CONNECTION_FAILED` (10) | the modem is `gone` or `unresponsive` | `"Modem not available"` |
+| `UNKNOWN_ERROR` (9) | more than 32 uqmi runs are waiting (see "Runs") | `"Too many requests"` |
+
+- Runs: a per-command method call or a `uqmi` call is one run. uqmid runs
+  one at a time, over all modems, in the order the calls came in, because
+  the uqmi command code keeps its option values in statics. Before each run
+  those statics are reset to their start values, so nothing carries over
+  from one call to the next, as with a new uqmi process. At most 32 runs
+  wait; a call beyond that is answered at once with `"Too many requests"`.
+  `timeout_ms` counts from the start of the run, not from the call.
 
 - Clients: uqmid holds one client id per QMI service and uses it for its own
   state machines and for the per-command methods. For WDS it holds one more
   client per IP family that carries the data session; those are never used
-  by any method in this file. So `wds_set_ip_family`, `wds_bind_mux` or
-  `wds_reset` called over ubus act on the command client and cannot disturb
-  the data session.
+  by any method in this file, so no method can disturb the data session.
+- Client state: a few uqmi commands change the client they are sent on
+  (`--set-ip-family`, `--wds-bind-mux-data-port`, `--wds-reset`). uqmi sent
+  them on a client of its own that was released when uqmi exited. A run
+  (see "Runs") with such a command therefore gets a new client of that
+  service for all its steps of that service, released when the run ends;
+  the next call is back on uqmid's client with nothing changed. So
+  `uqmi --set-ip-family ipv6 --get-current-settings` gives the IPv6
+  settings, and a later `wds_get_current_settings` the IPv4 ones, as with
+  uqmi.
 
 ## Object `uqmid`
 
@@ -43,7 +59,8 @@ Every reply example below uses made-up values.
 
 Opens the device and starts the modem state machine. Arguments:
 `name` (string, required), `device` (string, required, e.g.
-`/dev/cdc-wdm0`), `driver` (`"qmi"` default, or `"mbim"` for QMI over MBIM).
+`/dev/cdc-wdm0`), `driver` (`"qmi"`, the default; `"mbim"`, QMI over
+MBIM, is not supported yet and returns `NOT_SUPPORTED`).
 
 ```
 ubus call uqmid add_modem '{"name": "wwan", "device": "/dev/cdc-wdm0"}'
@@ -134,17 +151,23 @@ The names are the UCI options of `proto qmi`.
 
 | argument | meaning |
 |---|---|
-| `apn`, `v6apn` | APN for IPv4 and for IPv6 (default: `apn`) |
-| `auth` | `none`, `pap`, `chap`, `both` |
+| `apn` | APN |
 | `username`, `password` | credentials |
 | `pin` (alias `pincode`), `puk` | SIM PIN and PUK |
 | `pdptype` | `ipv4` (default), `ipv6`, `ipv4v6` |
-| `profile`, `v6profile` | modem profile index to use instead of an APN |
 | `roaming` (bool) | allow data while roaming (default true) |
-| `modes` | network modes, same words as `--set-network-modes` |
-| `plmn` | `MCCMNC` to register to, `""` for automatic |
 | `autoconnect` (bool) | reconnect with backoff after a drop (default true) |
 | `mtu` (int) | MTU for the network interface |
+
+Planned for phase 3, with `proto uqmid` (accepted and ignored until then):
+
+| argument | meaning |
+|---|---|
+| `v6apn` | APN for IPv6 (default: `apn`) |
+| `auth` | `none`, `pap`, `chap`, `both` |
+| `profile`, `v6profile` | modem profile index to use instead of an APN |
+| `modes` | network modes, same words as `--set-network-modes` |
+| `plmn` | `MCCMNC` to register to, `""` for automatic |
 | `timeout` (int) | seconds to wait for registration before `failed` |
 
 ```
@@ -159,6 +182,17 @@ has at least 2 tries left; a wrong PIN is not entered again. With a PUK
 and a PIN it unblocks the SIM and sets that PIN as the new one, also only
 with at least 2 PUK tries left. A SIM that waits for a PIN or PUK tries
 again when `configure` gives a new `pin`, `pincode` or `puk`.
+
+SIM card: when the card is absent, in error, or its application is in the
+illegal state, uqmid powers the SIM slot (slot 1) off, waits 3 seconds,
+powers it on, waits 5 seconds and reads the card again, as `qmi.sh` does.
+It does this once per check: the SIM is then reported `absent` (or
+`error`) until the modem reports a card change, or until the next `up`,
+which checks the card again with one more power cycle. uqmid registers for
+the UIM card status indication, so a card that is removed or inserted is
+read again without a call. While the modem waits for the SIM,
+`last_error` says why: `"No SIM"`, `"SIM error"`, `"PIN required"` or
+`"PUK required"`; it is cleared when the SIM is ready.
 
 ### `up`, `down`
 
@@ -289,8 +323,20 @@ runs for that command and returns the JSON that `uqmi -s` prints for it:
 - `timeout_ms` as above.
 
 A result that uqmi prints as a JSON object is the reply as it is. A result
-that uqmi prints as a bare string, number or array is wrapped as
-`{"value": ...}`. A command that prints nothing replies with no data.
+that uqmi prints as a named member (`"name": value`) is the reply
+`{"name": value}`. A result that uqmi prints as a bare string, number or
+array is wrapped as `{"value": ...}`. A command that prints nothing replies
+with no data.
+
+Argument errors, before anything is sent:
+
+- a method that takes a value, called without `value`: `INVALID_ARGUMENT`,
+  `{"error": "Missing argument 'value'"}`;
+- an argument that the method does not take, or of the wrong type (every
+  argument is a string except bools and `timeout_ms`): `INVALID_ARGUMENT`,
+  no data;
+- a value that uqmi's own check refuses: `INVALID_ARGUMENT` with uqmi's
+  text, e.g. `{"error": "Invalid mode (modes: 802.3, raw-ip)"}`.
 
 ```
 ubus call uqmid.modem.wwan nas_get_signal_info
@@ -325,6 +371,10 @@ Command failed: Unknown error
 it takes `set_network_modes`, `set_network_preference` and
 `set_network_roaming` (at least one) and sends one "set system selection
 preference" request, as uqmi does for any combination of those options.
+Called without any of them it answers `INVALID_ARGUMENT`,
+`{"error": "Missing argument"}`. The same holds for any later hidden step
+(an option name starting with `__`): it runs only when an option asked for
+it.
 
 The table below is generated by `scripts/uqmi-commands.py --markdown`.
 
@@ -485,8 +535,24 @@ text. When the run stopped on a timeout the reply also has
 upstream uqmi prints for a cancelled request, and the client prints
 `Request timed out` on stderr as uqmi does.
 
-An unknown option or a refused one gives `ok` false with the error as the
-only entry, before anything is sent to the modem.
+A refused option gives `ok` false with the refusal as the only entry,
+before anything is sent to the modem.
+
+An option that uqmi's getopt refuses gives `ok` false, an empty `output`
+and the getopt message in `usage`, also before anything is sent:
+
+```
+ubus call uqmid.modem.wwan uqmi '{"args": ["--foo"]}'
+{ "output": [ ], "ok": false, "usage": "unrecognized option '--foo'" }
+```
+
+The texts are `unrecognized option '<arg>'` and
+`option '<arg>' requires an argument`. The client prints
+`uqmi: <usage>` and its usage text on stderr and exits 1, as uqmi did.
+
+What the uqmi command code writes on stderr (for example
+`Invalid service name 'foo'`) is in `"stderr"`, verbatim with its line
+ends; the client writes it to stderr. The field is left out when empty.
 
 ### `request`
 
@@ -582,11 +648,119 @@ ubus listen uqmid.modem.wwan.state
 - `-s`, `-t <ms>` keep their meaning; `-t` is passed as `timeout_ms`.
 - `-m` (MBIM) is ignored: the driver was chosen at `add_modem`.
 - everything else goes to the `uqmi` method; the client prints `output`
-  exactly as uqmi did and exits 0 if `ok`, else -1 (255).
+  exactly as uqmi did, writes `stderr` to stderr and exits 0 if `ok`, else
+  -1 (255). With `usage` it prints `uqmi: <usage>` and the usage text on
+  stderr and exits 1.
 - uqmid not running: `Failed to connect to uqmid` on stderr, exit code 2.
 - the client waits at most `timeout_ms` plus 2 seconds for ubus.
+
+## Service notes
+
+What applies to the methods of one QMI service only: extra replies,
+fixtures that matter, quirks of uqmi kept on purpose, bugs fixed. Each
+service has its own subsection so that work on different services never
+touches the same lines (see docs/phase2-parallel.md).
+
+### Service `ctl`
+
+`ctl_version` and `ctl_set_data_format` go to the CTL client (client id 0).
+`ctl_set_data_format` sets the data format of the QMI link; it does not
+change the WDA data format. `--sync`, `--get-client-id` and
+`--set-client-id` are refused (see "Refused uqmi commands").
+
+### Service `dms`
+
+(phase 2, branch phase2-dms)
+
+### Service `nas`
+
+The `nas` methods print what uqmi prints for the same option. Options that
+only feed a later command (`set_network_modes`, `set_network_preference`,
+`set_network_roaming`, `mcc`, `mnc`) are arguments of the method that sends
+them; they never change what another run sends.
+
+`nas_set_system_selection` and `nas_set_plmn` send one "set system
+selection preference" request with every selection given in the same call,
+as uqmi does for options on one command line. Both print nothing.
+
+```
+ubus call uqmid.modem.wwan nas_set_system_selection '{"set_network_modes": "lte,umts", "set_network_roaming": "off"}'
+ubus call uqmid.modem.wwan nas_set_plmn '{"mcc": "0", "mnc": "0"}'
+ubus call uqmid.modem.wwan nas_get_plmn
+{
+	"mode": "automatic"
+}
+```
+
+`nas_network_scan` waits up to 30 seconds for the modem (other requests
+5 seconds); a `timeout_ms` argument still bounds the whole run. A scan that
+takes longer answers `TIMEOUT`, `{"error": "Request timed out"}`.
+
+`nas_get_tx_rx_info` takes the radio in `value` (`gsm`, `umts`, `lte`,
+`5gnr`); anything else answers `INVALID_ARGUMENT`,
+`{"error": "Invalid argument"}`, as uqmi does.
+
+`nas_get_cell_location_info` keeps uqmi's output, which is not strict JSON:
+the cells inside `intrafrequency_lte_info` and the other lists are tables
+without a name, and some names repeat. ubus passes it as uqmi prints it.
+
+Fixed: upstream uqmi indexes its name tables with the modem's value
+without a bounds check, and reads past the table or a NULL entry (a crash
+or garbage) when the modem sends a value it does not know. uqmid prints
+`"unknown"` for such a value, as uqmi already does for the registration
+state and the radio interface. This covers `service_status`,
+`true_service_status`, `domain`, `service`, `roaming_status` and
+`cell_access_status` of `nas_get_system_info`, `bandwidth` and `state` of
+`nas_get_lte_cphy_ca_info`, and `mode` of `nas_get_plmn`. Known values print
+as in uqmi.
+
+### Service `uim`
+
+(phase 2, branch phase2-uim)
+
+### Service `wda`
+
+`wda_set_data_format` sends one "set data format" request with the link
+layer protocol from `value` and every aggregation field, taken from its
+arguments or their defaults (disabled, 0); `flow_control` only when given.
+It prints nothing. `wda_get_data_format` returns the whole format:
+
+```
+ubus call uqmid.modem.wwan wda_get_data_format
+{
+	"qos-format": false,
+	"link-layer-protocol": "raw-ip",
+	"data-aggregation-protocol": "qmapv5",
+	"uplink-data-aggregation-max-datagrams": 11,
+	"uplink-data-aggregation-max-size": 8192,
+	"downlink-data-aggregation-protocol": "qmap",
+	"downlink-data-aggregation-max-datagrams": 32,
+	"downlink-data-aggregation-max-size": 31744,
+	"download-minimum-padding": 0,
+	"flow-control": true
+}
+```
+
+Fixed: upstream uqmi sends an uninitialized link layer protocol when
+`value` is neither `802.3` nor `raw-ip`. uqmid answers `INVALID_ARGUMENT`,
+`{"error": "Invalid auth mode (valid: 802.3, raw-ip)"}` (uqmi's own text)
+and sends nothing.
+
+### Service `wds`
+
+(phase 2, branch phase2-wds)
+
+### Service `wms`
+
+(phase 2, branch phase2-wms)
 
 ## Changing this file
 
 Add new methods and fields; do not rename or remove existing ones. A change
 here comes in the same commit as, or before, the code that implements it.
+
+While services are worked on in parallel (phase 2), a branch for service
+`<svc>` changes only its own subsection under "Service notes". A change
+anywhere else in this file (conventions, the generated table, `uqmi`) goes
+to the base branch first and is merged into the service branches from
+there.

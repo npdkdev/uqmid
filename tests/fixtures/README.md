@@ -34,6 +34,12 @@ MSISDN, cell id or location here.
 
 A request with no matching entry gets `QMI_ERR_NOT_SUPPORTED`.
 
+A service module in `tests/fake/<service>.py` is asked before the fixtures
+and answers what needs state kept between requests (e.g. the WDA data
+format, `tests/fake/wda.py`). Golden test fixtures, one file per service,
+are in `golden/`.
+
 Control socket commands (one JSON object per line, reply is one line):
 `log`, `clear_log`, `mute`, `drop`, `delay`, `respond`, `indicate`,
-`vanish`, `appear`, `cids`, `quit`. See the top of `fakeqmi.py`.
+`vanish`, `appear`, `cids`, `fake` (to a service module), `quit`. See the
+top of `fakeqmi.py`.

@@ -25,7 +25,7 @@ static struct {
 	char* pin;
 	char* new_pin;
 	char* puk;
-} dms_req_data;
+} dms_req_data UQMI_CMD_STATE;
 
 const char *oper_modes[] = {
 	[QMI_DMS_OPERATING_MODE_ONLINE] = "online",
@@ -410,7 +410,7 @@ cmd_dms_get_operating_mode_prepare(struct qmi_dev *qmi, struct qmi_request *req,
 static enum qmi_cmd_result
 cmd_dms_set_operating_mode_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg, char *arg)
 {
-	static struct qmi_dms_set_operating_mode_request sreq = {
+	static struct qmi_dms_set_operating_mode_request sreq UQMI_CMD_STATE = {
 		QMI_INIT(mode, QMI_DMS_OPERATING_MODE_ONLINE),
 	};
 	int i;

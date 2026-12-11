@@ -105,7 +105,7 @@ struct modem {
 	char *rev;
 
 	/* unsure if iccid should be here */
-	char *iccid; /* FIXME: iccid length is? */
+	char *iccid; /* up to 20 digits (ITU-T E.118) */
 	char imsi[16];
 
 	struct modem_config config;
@@ -157,6 +157,14 @@ struct modem {
 		/* when we tried the configured pin once */
 		bool pin_tried;
 		bool puk_tried;
+		/* the slot was powered off and on during this check */
+		bool power_cycled;
+		/* the card is in error or its application is illegal, not absent */
+		bool card_error;
+		/* the state the last sim event sent */
+		const char *event_state;
+		/* last_error holds a SIM reason */
+		bool error_set;
 		int pin_retries;
 		int puk_retries;
 	} sim;

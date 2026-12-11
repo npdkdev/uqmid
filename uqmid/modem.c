@@ -43,6 +43,7 @@
 #include "services.h"
 
 #include "modem.h"
+#include "cmd.h"
 #include "modem_fsm.h"
 #include "modem_tx.h"
 #include "osmocom/fsm.h"
@@ -184,6 +185,7 @@ modem_remove_cb(struct qmi_dev *dev, void *data)
 
 	osmo_fsm_inst_term(modem->fi, OSMO_FSM_TERM_REGULAR, modem);
 	uqmid_ubus_modem_destroy(modem);
+	uqmid_cmd_modem_gone(modem);
 
 	list_del(&modem->list);
 	talloc_free(modem);
@@ -210,7 +212,7 @@ uqmid_modem_remove(struct modem *modem)
 		return 0;
 	}
 
-	/* TODO: move the assignment of closing_cb */
+	/* the device closes once DESTROY released every client */
 	modem->qmi->closing_cb = modem_remove_cb;
 	modem->qmi->closing_cb_data = modem;
 	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_REQ_DESTROY, modem);
@@ -243,6 +245,9 @@ uqmid_modem_up(struct modem *modem)
 
 	modem->want_up = true;
 	modem->backoff = 0;
+	/* like ifup with qmi.sh: look at a missing or broken SIM again */
+	if (modem->sim.fi)
+		osmo_fsm_inst_dispatch(modem->sim.fi, SIM_EV_REQ_RETRY, NULL);
 	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_REQ_UP, NULL);
 	return 0;
 }

@@ -41,11 +41,28 @@ per line, e.g. {"cmd": "vanish"}; every command gets one JSON line back.
                                         then the PUK, 10 tries); card status,
                                         verify PIN and unblock PIN then come
                                         from this state, not from fixtures
-  {"cmd": "sim"}                        -> {"state", "pin_retries", "puk_retries"}
+  {"cmd": "sim_card", "state": "absent", "after_power_cycle": "ready",
+   "indicate": false}                   put the card in this state: ready,
+                                        absent, error or illegal (application
+                                        state); after_power_cycle is the state
+                                        the next slot power on leaves; with
+                                        indicate, send the card status
+                                        indication to clients that registered
+  {"cmd": "sim"}                        -> {"state", "pin_retries", "puk_retries",
+                                        "power_cycles"}
   {"cmd": "refuse_family", "family": 6} start network fails with CALL_FAILED
                                         for clients set to that family
                                         (null: refuse none)
+  {"cmd": "fake", "service": 26, ...}   passed to the service module (below)
   {"cmd": "quit"}
+
+Service modules: every tests/fake/<service>.py (not starting with "_") is
+loaded at start. It defines SERVICE (the QMI service number),
+init(dev) (keeps its state on dev), handle(dev, client, message, req, ok,
+fail) and optionally control(dev, req). handle() is asked before the
+fixtures; it returns True when it answered with ok(tlvs) or fail(error,
+tlvs) (tlvs: [[type, hex]]; req: {type: bytes}). One module per service,
+so that the services can be worked on apart (docs/phase2-parallel.md).
 
 Built-in answers keep the state that changes, for requests no fixture
 answers: DMS get/set operating mode (starts in low power), WDS set client
@@ -57,6 +74,7 @@ Only the Python standard library is used.
 """
 
 import argparse
+import importlib.util
 import json
 import os
 import pty
@@ -108,6 +126,16 @@ SVC_UIM = 0x0b
 UIM_VERIFY_PIN = 0x0026
 UIM_UNBLOCK_PIN = 0x0027
 UIM_GET_CARD_STATUS = 0x002f
+UIM_REGISTER_EVENTS = 0x002e
+UIM_POWER_OFF = 0x0030
+UIM_POWER_ON = 0x0031
+UIM_CARD_STATUS_IND = 0x0032
+CARD_ABSENT = 0
+CARD_PRESENT = 1
+CARD_ERROR = 2
+CARD_ERROR_POWER_DOWN = 1
+CARD_ERROR_POSSIBLY_REMOVED = 6
+APP_ILLEGAL = 6
 # UIM PIN states and application states
 PIN_ENABLED_NOT_VERIFIED = 1
 PIN_ENABLED_VERIFIED = 2
@@ -215,6 +243,22 @@ class Fixtures:
         return True
 
 
+def load_services():
+    """The service modules in tests/fake/, by service number."""
+    out = {}
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake")
+    if not os.path.isdir(path):
+        return out
+    for name in sorted(os.listdir(path)):
+        if not name.endswith(".py") or name.startswith("_"):
+            continue
+        spec = importlib.util.spec_from_file_location("fake_" + name[:-3], os.path.join(path, name))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        out[mod.SERVICE] = mod
+    return out
+
+
 class FakeDevice:
     def __init__(self, path, fixtures, logfile=None, verbose=False):
         self.path = path
@@ -235,6 +279,7 @@ class FakeDevice:
         self.fail_cid = {}  # service -> [count, error]
         self.pending = []  # (due, bytes)
         self.cids = {}
+        self.sim_listeners = set()
         self.next_cid = {}
         # built-in modem state
         self.opmode = DMS_OPMODE_LOW_POWER
@@ -242,7 +287,11 @@ class FakeDevice:
         self.sessions = {}   # packet data handle -> wds client
         self.next_handle = 0x10000001
         self.refused_family = None
-        self.sim = None      # set by sim_lock
+        self.sim = None      # set by sim_lock or sim_card
+        self.sim_listeners = set()  # UIM clients registered for card status
+        self.services = load_services()
+        for mod in self.services.values():
+            mod.init(self)
         self.appear()
 
     # --- device node -----------------------------------------------------
@@ -264,6 +313,7 @@ class FakeDevice:
         self.rxbuf = b""
         self.pending = []
         self.cids = {}
+        self.sim_listeners = set()
         # a device that appears again is a modem that started over
         self.opmode = DMS_OPMODE_LOW_POWER
         self.families = {}
@@ -398,6 +448,7 @@ class FakeDevice:
         if message == CTL_SYNC:
             # every client is released, and with it its data session
             self.cids = {}
+            self.sim_listeners = set()
             self.families = {}
             self.sessions = {}
             self.reply(0, client, tid, message, 0, 0, [], ctl=True)
@@ -422,6 +473,8 @@ class FakeDevice:
             svc, cid = data[0], data[1]
             if cid in self.cids.get(svc, []):
                 self.cids[svc].remove(cid)
+                if svc == SVC_UIM:
+                    self.sim_listeners.discard(cid)
                 if svc == SVC_WDS:
                     self.families.pop(cid, None)
                     for h in [h for h, c in self.sessions.items() if c == cid]:
@@ -446,6 +499,13 @@ class FakeDevice:
             return
         if service == SVC_UIM and self.sim and self.builtin_sim(client, tid, message, tlvs):
             return
+        mod = self.services.get(service)
+        if mod:
+            req = {t: bytes.fromhex(v) for t, v in tlvs}
+            ok = lambda out=(): self.reply(service, client, tid, message, 0, 0, list(out))
+            fail = lambda err, out=(): self.reply(service, client, tid, message, 1, err, list(out))
+            if mod.handle(self, client, message, req, ok, fail):
+                return
         family = self.families.get(client, 4) if service == SVC_WDS else None
         fixture = self.fixtures.lookup(service, message, tlvs, family)
         if fixture is None:
@@ -509,19 +569,32 @@ class FakeDevice:
         return True
 
     def card_status(self):
-        """UIM card status TLV 0x10 for the locked SIM: one card, one USIM."""
+        """UIM card status TLV 0x10 for the SIM: one card, one USIM."""
         sim = self.sim
+        head = struct.pack("<HHHHB", 0, 0xffff, 0xffff, 0xffff, 1)
+        if not sim["powered"]:
+            return head + struct.pack("<BBBBBB", CARD_ERROR, 0, 0, 0, CARD_ERROR_POWER_DOWN, 0)
+        if sim["state"] == "absent":
+            return head + struct.pack("<BBBBBB", CARD_ABSENT, 0, 0, 0, 0, 0)
+        if sim["state"] == "error":
+            return head + struct.pack("<BBBBBB", CARD_ERROR, 0, 0, 0, CARD_ERROR_POSSIBLY_REMOVED, 0)
         pin1, app_state = {
             "pin_required": (PIN_ENABLED_NOT_VERIFIED, APP_PIN_REQUIRED),
             "puk_required": (PIN_BLOCKED, APP_PUK_REQUIRED),
             "ready": (PIN_ENABLED_VERIFIED, APP_READY),
+            "illegal": (PIN_ENABLED_VERIFIED, APP_ILLEGAL),
         }[sim["state"]]
         app = struct.pack("<BBBBBB", 2, app_state, 2, 0, 0, 0)
         aid = bytes.fromhex("a0000000871002ff86ff0389ffffffff")
         app += bytes([len(aid)]) + aid
         app += struct.pack("<BBBBBBB", 0, pin1, sim["pin_retries"], sim["puk_retries"], 2, 3, 10)
-        card = struct.pack("<BBBBBB", 1, 0, 3, 10, 0, 1) + app
-        return struct.pack("<HHHHB", 0, 0xffff, 0xffff, 0xffff, 1) + card
+        card = struct.pack("<BBBBBB", CARD_PRESENT, 0, 3, 10, 0, 1) + app
+        return head + card
+
+    def sim_card_changed(self):
+        """Send the card status indication to the UIM clients that asked."""
+        for client in sorted(self.sim_listeners):
+            self.indicate(SVC_UIM, UIM_CARD_STATUS_IND, [[0x10, self.card_status().hex()]], client)
 
     def builtin_sim(self, client, tid, message, tlvs):
         sim = self.sim
@@ -531,6 +604,20 @@ class FakeDevice:
 
         if message == UIM_GET_CARD_STATUS:
             self.reply(SVC_UIM, client, tid, message, 0, 0, [[0x10, self.card_status().hex()]])
+        elif message == UIM_REGISTER_EVENTS:
+            mask = struct.unpack("<I", req.get(0x01, b"\0\0\0\0")[:4])[0]
+            if mask & 1:
+                self.sim_listeners.add(client)
+            self.reply(SVC_UIM, client, tid, message, 0, 0, [[0x10, struct.pack("<I", mask & 1).hex()]])
+        elif message == UIM_POWER_OFF:
+            sim["powered"] = False
+            self.reply(SVC_UIM, client, tid, message, 0, 0, [])
+        elif message == UIM_POWER_ON:
+            sim["powered"] = True
+            sim["power_cycles"] += 1
+            if sim.get("after_power_cycle"):
+                sim["state"] = sim.pop("after_power_cycle")
+            self.reply(SVC_UIM, client, tid, message, 0, 0, [])
         elif message == UIM_VERIFY_PIN:
             info = req.get(0x02, b"\0\0")   # 0x01 is the session
             pin = info[2:2 + info[1]].decode(errors="replace")
@@ -623,13 +710,28 @@ class FakeDevice:
             blocked = req.get("state") == "puk_required"
             self.sim = {"state": "puk_required" if blocked else "pin_required",
                         "pin": str(req.get("pin", "1234")), "puk": str(req.get("puk", "12345678")),
-                        "pin_retries": 0 if blocked else 3, "puk_retries": 10}
+                        "pin_retries": 0 if blocked else 3, "puk_retries": 10,
+                        "powered": True, "power_cycles": 0}
+        elif cmd == "sim_card":
+            if not self.sim:
+                self.sim = {"pin": "1234", "puk": "12345678", "pin_retries": 3, "puk_retries": 10,
+                            "powered": True, "power_cycles": 0}
+            self.sim["state"] = req.get("state", "ready")
+            if req.get("after_power_cycle"):
+                self.sim["after_power_cycle"] = req["after_power_cycle"]
+            if req.get("indicate"):
+                self.sim_card_changed()
         elif cmd == "sim":
             return {k: v for k, v in (self.sim or {}).items() if k not in ("pin", "puk")}
         elif cmd == "refuse_family":
             self.refused_family = req.get("family")
         elif cmd == "cids":
             return {"cids": {str(k): v for k, v in self.cids.items()}}
+        elif cmd == "fake":
+            mod = self.services.get(to_int(req.get("service", -1)))
+            if not mod or not hasattr(mod, "control"):
+                return {"error": "no service module for %r" % req.get("service")}
+            return mod.control(self, req)
         elif cmd == "quit":
             return {"quit": True}
         else:

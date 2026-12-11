@@ -15,6 +15,7 @@ enum sim_fsm_state {
 	SIM_ST_FAIL_PUK_REQUIRED,
 	SIM_ST_FAIL_PIN_REQUIRED,
 	SIM_ST_FAIL_NO_SIM_PRESENT,
+	SIM_ST_POWER_CYCLE, /* power the slot off and on once, then read the card again */
 	SIM_ST_DESTROY,
 };
 
@@ -31,6 +32,7 @@ enum sim_fsm_event {
 	SIM_EV_REQ_CONFIGURED, /* a new PIN or PUK: try again if the SIM waits for one */
 	SIM_EV_REQ_DESTROY,
 	SIM_EV_REQ_RESET, /* the modem starts over: back to IDLE */
+	SIM_EV_REQ_RETRY, /* up: check an absent or broken SIM again */
 
 	SIM_EV_RX_UIM_FAILED, /* UIM failed, need to switch to DMS */
 
@@ -52,6 +54,7 @@ enum sim_fsm_event {
 
 	SIM_EV_RX_UIM_REFRESH, /* we need to re-check the UIM. E.g. this can happen when pin verified or puk applied, but with a result which we can't parse */
 	SIM_EV_RX_UIM_READY,
+	SIM_EV_RX_UIM_CARD_CHANGED, /* card status indication */
 
 	SIM_EV_RX_FAILED,
 	SIM_EV_RX_SUCCEED, /* a generic callback succeeded */
@@ -61,6 +64,7 @@ struct modem;
 struct osmo_fsm_inst;
 
 void sim_fsm_start(struct modem *modem);
+const char *sim_fsm_error(struct modem *modem);
 struct osmo_fsm_inst *sim_fsm_alloc(struct modem *modem);
 
 #endif /* __UQMID_SIM_FSM_H */

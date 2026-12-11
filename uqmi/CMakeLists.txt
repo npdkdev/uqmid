@@ -1,6 +1,6 @@
 
 
-SET(UQMI uqmi.c dev.c commands.c ${SOURCES})
+SET(UQMI uqmi.c dev.c commands.c run.c ${SOURCES})
 
 ADD_EXECUTABLE(uqmi ${UQMI})
 ADD_DEPENDENCIES(uqmi gen-headers gen-errors)
