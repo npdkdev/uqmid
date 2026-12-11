@@ -23,6 +23,7 @@
 #include <arpa/inet.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <stdio.h>
 
 #include <libubus.h>
@@ -36,6 +37,9 @@
 
 #include "ubus.h"
 #include "cmd.h"
+#include "request.h"
+
+#include "events.h"
 
 struct ubus_context *ubus_ctx = NULL;
 static struct blob_buf b;
@@ -381,7 +385,8 @@ static int modem_remove(struct ubus_context *ctx, struct ubus_object *obj, struc
 }
 
 enum { CFG_APN, CFG_PIN, CFG_PINCODE, CFG_PUK, CFG_ROAMING, CFG_USERNAME, CFG_PASSWORD,
-       CFG_PDPTYPE, CFG_AUTOCONNECT, CFG_MTU, __CFG_MAX };
+       CFG_PDPTYPE, CFG_AUTOCONNECT, CFG_MTU, CFG_V6APN, CFG_AUTH, CFG_PROFILE, CFG_V6PROFILE,
+       CFG_MODES, CFG_PLMN, CFG_TIMEOUT, __CFG_MAX };
 
 /** ubus call uqmid.modem.<name> configure '{"apn": "internet", "pin": "2342", "roaming": false}' */
 static const struct blobmsg_policy modem_configure_policy[__CFG_MAX] = {
@@ -395,6 +400,13 @@ static const struct blobmsg_policy modem_configure_policy[__CFG_MAX] = {
 	[CFG_PDPTYPE] = { .name = "pdptype", .type = BLOBMSG_TYPE_STRING },
 	[CFG_AUTOCONNECT] = { .name = "autoconnect", .type = BLOBMSG_TYPE_BOOL },
 	[CFG_MTU] = { .name = "mtu", .type = BLOBMSG_TYPE_INT32 },
+	[CFG_V6APN] = { .name = "v6apn", .type = BLOBMSG_TYPE_STRING },
+	[CFG_AUTH] = { .name = "auth", .type = BLOBMSG_TYPE_STRING },
+	[CFG_PROFILE] = { .name = "profile", .type = BLOBMSG_TYPE_STRING },
+	[CFG_V6PROFILE] = { .name = "v6profile", .type = BLOBMSG_TYPE_STRING },
+	[CFG_MODES] = { .name = "modes", .type = BLOBMSG_TYPE_STRING },
+	[CFG_PLMN] = { .name = "plmn", .type = BLOBMSG_TYPE_STRING },
+	[CFG_TIMEOUT] = { .name = "timeout", .type = BLOBMSG_TYPE_INT32 },
 };
 
 /* a missing value keeps the old one, an empty string clears it */
@@ -425,38 +437,151 @@ static int config_pdp_type(const char *value, uint8_t *pdp_type)
 	return 0;
 }
 
+/* digits only, at most 6 of them */
+static int config_number(const char *value, unsigned long *out)
+{
+	size_t len = strspn(value, "0123456789");
+
+	*out = strtoul(value, NULL, 10);
+	return value[len] || len > 6 ? -EINVAL : 0;
+}
+
+/* a profile index: 1 to 255, "" for none */
+static int config_profile(struct blob_attr *attr, uint8_t *profile)
+{
+	unsigned long value;
+
+	if (!attr)
+		return 0;
+	value = !config_number(blobmsg_get_string(attr), &value) ? value : 256;
+	if (*blobmsg_get_string(attr) && value - 1 > 254)
+		return -EINVAL;
+	*profile = value;
+	return 0;
+}
+
+/* the index of word (len bytes, case ignored) in words, -1 when not there */
+static int config_word(const char *words, const char *word, size_t len)
+{
+	int i;
+
+	for (i = 0; *words; i++, words += strlen(words) + 1)
+		if (strlen(words) == len && !strncasecmp(words, word, len))
+			return i;
+	return -1;
+}
+
+/* the words of uqmi --set-network-modes and their QmiNasRatModePreference */
+static const uint8_t config_mode_masks[] = { 0x03, 0x04, 0x08, 0x10, 0x20, 0x40, 0x7f };
+
+static int config_modes(const char *value, uint16_t *modes)
+{
+	size_t len;
+	int i;
+
+	*modes = 0;
+	while (*value) {
+		len = strcspn(value, ",");
+		i = config_word("cdma\0gsm\0umts\0lte\0td-scdma\0005gnr\0all\0", value, len);
+		if (i < 0)
+			return -EINVAL;
+		*modes |= config_mode_masks[i];
+		value += len;
+		if (*value && !*++value)
+			return -EINVAL;
+	}
+	return 0;
+}
+
+/* MCCMNC with a 2 or 3 digit MNC, or "" / "0" for automatic selection */
+static int config_plmn(const char *value, struct modem_config *cfg)
+{
+	unsigned long number;
+	size_t len = strlen(value);
+	unsigned int div = len == 6 ? 1000 : 100;
+
+	cfg->plmn = MODEM_PLMN_AUTOMATIC;
+	if (!len || !strcmp(value, "0"))
+		return 0;
+	if (len < 5 || config_number(value, &number))
+		return -EINVAL;
+	cfg->plmn = MODEM_PLMN_MANUAL;
+	cfg->plmn_3digit_mnc = len == 6;
+	cfg->mcc = number / div;
+	cfg->mnc = number % div;
+	return 0;
+}
+
+/* the longest APN (3GPP TS 23.003) and credentials uqmid passes on */
+static const uint8_t config_max_len[__CFG_MAX] = {
+	[CFG_APN] = 100, [CFG_V6APN] = 100, [CFG_USERNAME] = 255, [CFG_PASSWORD] = 255,
+};
+
+/* the string options and their place in struct modem_config; pin after
+ * pincode, so pin wins when both are given */
+static const struct {
+	uint8_t attr;
+	uint8_t offset;
+} config_strings[] = {
+	{ CFG_APN, offsetof(struct modem_config, apn) },
+	{ CFG_V6APN, offsetof(struct modem_config, v6apn) },
+	{ CFG_PINCODE, offsetof(struct modem_config, pin) },
+	{ CFG_PIN, offsetof(struct modem_config, pin) },
+	{ CFG_PUK, offsetof(struct modem_config, puk) },
+	{ CFG_USERNAME, offsetof(struct modem_config, username) },
+	{ CFG_PASSWORD, offsetof(struct modem_config, password) },
+};
+
 static int modem_configure(struct ubus_context *ctx, struct ubus_object *obj, struct ubus_request_data *req,
 			   const char *method, struct blob_attr *msg)
 {
 	struct modem *modem = container_of(obj, struct modem, ubus);
 	struct blob_attr *tb[__CFG_MAX];
-	uint8_t pdp_type = modem->config.pdp_type;
+	struct modem_config cfg = modem->config;
+	unsigned int i;
 
 	blobmsg_parse(modem_configure_policy, __CFG_MAX, tb, blob_data(msg), blob_len(msg));
 
 	/* check everything before changing anything */
-	if (tb[CFG_PDPTYPE] && config_pdp_type(blobmsg_get_string(tb[CFG_PDPTYPE]), &pdp_type))
+	if (tb[CFG_PDPTYPE] && config_pdp_type(blobmsg_get_string(tb[CFG_PDPTYPE]), &cfg.pdp_type))
 		return UBUS_STATUS_INVALID_ARGUMENT;
 	if (tb[CFG_MTU] && (blobmsg_get_u32(tb[CFG_MTU]) > 65535))
 		return UBUS_STATUS_INVALID_ARGUMENT;
+	for (i = 0; i < __CFG_MAX; i++)
+		if (tb[i] && config_max_len[i] && strlen(blobmsg_get_string(tb[i])) > config_max_len[i])
+			return UBUS_STATUS_INVALID_ARGUMENT;
+	if (config_profile(tb[CFG_PROFILE], &cfg.profile) || config_profile(tb[CFG_V6PROFILE], &cfg.v6profile))
+		return UBUS_STATUS_INVALID_ARGUMENT;
+	if (tb[CFG_AUTH]) {
+		/* the words of uqmi --auth-type; the index is the QmiWdsAuthentication */
+		const char *auth = blobmsg_get_string(tb[CFG_AUTH]);
+		int word = config_word("none\0pap\0chap\0both\0", auth, strlen(auth));
 
-	config_set_string(modem, &modem->config.apn, tb[CFG_APN]);
-	config_set_string(modem, &modem->config.pin, tb[CFG_PINCODE]);
-	config_set_string(modem, &modem->config.pin, tb[CFG_PIN]);
-	config_set_string(modem, &modem->config.puk, tb[CFG_PUK]);
-	config_set_string(modem, &modem->config.username, tb[CFG_USERNAME]);
-	config_set_string(modem, &modem->config.password, tb[CFG_PASSWORD]);
+		cfg.auth_set = !!*auth;
+		if (word < 0 && *auth)
+			return UBUS_STATUS_INVALID_ARGUMENT;
+		cfg.auth = word;
+	}
+	if (tb[CFG_MODES] && config_modes(blobmsg_get_string(tb[CFG_MODES]), &cfg.modes))
+		return UBUS_STATUS_INVALID_ARGUMENT;
+	if (tb[CFG_PLMN] && config_plmn(blobmsg_get_string(tb[CFG_PLMN]), &cfg))
+		return UBUS_STATUS_INVALID_ARGUMENT;
+	if (tb[CFG_TIMEOUT] && (cfg.timeout = blobmsg_get_u32(tb[CFG_TIMEOUT])) > 86400)
+		return UBUS_STATUS_INVALID_ARGUMENT;
+
+	for (i = 0; i < ARRAY_SIZE(config_strings); i++)
+		config_set_string(modem, (char **)((char *)&cfg + config_strings[i].offset), tb[config_strings[i].attr]);
 
 	if (tb[CFG_ROAMING])
-		modem->config.roaming = blobmsg_get_bool(tb[CFG_ROAMING]);
+		cfg.roaming = blobmsg_get_bool(tb[CFG_ROAMING]);
 	if (tb[CFG_AUTOCONNECT])
-		modem->config.autoconnect = blobmsg_get_bool(tb[CFG_AUTOCONNECT]);
+		cfg.autoconnect = blobmsg_get_bool(tb[CFG_AUTOCONNECT]);
 	if (tb[CFG_MTU])
-		modem->config.mtu = blobmsg_get_u32(tb[CFG_MTU]);
-	modem->config.pdp_type = pdp_type;
+		cfg.mtu = blobmsg_get_u32(tb[CFG_MTU]);
+	modem->config = cfg;
 
-	if (uqmid_modem_configured(modem, (modem->config.pin && (tb[CFG_PIN] || tb[CFG_PINCODE])) ||
-					  (modem->config.puk && tb[CFG_PUK])))
+	if (uqmid_modem_configured(modem, (cfg.pin && (tb[CFG_PIN] || tb[CFG_PINCODE])) ||
+					  (cfg.puk && tb[CFG_PUK])))
 		return UBUS_STATUS_UNKNOWN_ERROR;
 
 	return UBUS_STATUS_OK;
@@ -713,6 +838,10 @@ static struct ubus_method modem_instance_object_methods[] = {
 	UBUS_METHOD_NOARG("opmode", modem_get_opmode),
 	UBUS_METHOD_NOARG("networkstatus", modem_networkstatus),
 	UBUS_METHOD_NOARG("dump", modem_dump_state),
+	UBUS_METHOD("request", uqmid_request_handler, uqmid_request_policy),
+
+	UBUS_METHOD("subscribe_indications", uqmid_events_subscribe, uqmid_events_policy),
+	UBUS_METHOD("unsubscribe_indications", uqmid_events_unsubscribe, uqmid_events_policy),
 	//	{ .name = "serving_system", .handler = modem_get_serving_system},
 };
 

@@ -273,6 +273,96 @@ fake device has answered it so far. With the modem added (any state):
 4. **No TMD**: on a modem without the service, both methods answer an
    error and uqmid stays up (`ubus call uqmid.modem.<name> status`).
 
+## Phase 4: `phase4-request`
+
+Run each with the modem added and the SIM registered (tested so far only
+against the fake device). Note any reply that differs from what is written
+here.
+
+1. **DMS**: `ubus call uqmid.modem.<name> request '{"service": 2,
+   "message": 37}'` (get IDs). `result` is 0 and the TLVs hold the IMEI as
+   ASCII hex; compare with `uqmi -d /dev/cdc-wdm0 --get-imei` (stop uqmid
+   first, or use another router with the same modem).
+2. **NAS**: `request '{"service": 3, "message": 36}'` (get serving system);
+   `result` 0, and TLV 1 starts with `01` when registered.
+3. **QMI error**: `request '{"service": 2, "message": 32766}'` answers with
+   `result` 1 and an `error` (usually 71 or 94), not a ubus error.
+4. **CTL**: `request '{"service": 0, "message": 33}'` lists the services;
+   `request '{"service": 0, "message": 34}'` is refused.
+5. **During a run**: start `ubus -t 60 call uqmid.modem.<name>
+   nas_network_scan` and, while it runs, the DMS request of step 1 from a
+   second shell; the request answers only after the scan.
+6. **Timeout**: `request '{"service": 3, "message": 33, "timeout_ms": 1}'`
+   (network scan) answers `Request timed out`, and uqmid keeps answering
+   step 1 afterwards.
+
+## Phase 3: `phase3-configure`
+
+Run with the modem added, the SIM unlocked and no session up; `down`
+between steps. Note any step whose result differs, with the modem model.
+
+1. **Profile and credentials**: `configure` with the operator's `apn`, and
+   `auth`, `username` and `password` where the operator needs them, then
+   `up`: the session comes up. `wds_get_profile_settings` on the modem's
+   first 3GPP profile shows that APN.
+2. **Configured profile**: `configure '{"profile": "<n>"}'` with a profile
+   that already holds the right APN, then `up`: the session comes up and
+   that profile is not changed (compare `wds_get_profile_settings` before
+   and after).
+3. **IPv4 and IPv6**: `pdptype` `ipv4v6` with a `v6apn` (or `v6profile`)
+   where the operator has one: both families come up.
+4. **Modes**: `configure '{"modes": "lte"}'`, `up`: `nas_get_system_selection`
+   or `nas_get_serving_system` shows LTE only. Then `modes` `all` and `up`
+   again.
+5. **PLMN**: only if the owner wants to test it: `plmn` with the home
+   network's MCCMNC, `up`: `nas_get_plmn` shows `manual` and the session
+   comes up. Then `plmn` `"0"`, `up`: `nas_get_plmn` shows `automatic`.
+   Make sure the modem registers again afterwards.
+6. **Timeout**: without the antenna (or in a place with no signal),
+   `configure '{"timeout": 15}'` and `up`: after 15 to 20 seconds the state
+   is `failed` with `last_error` `Network registration failed`. With the
+   antenna back, `up` again: the session comes up.
+
+## Phase 5: `phase5-events`
+
+Add the modem with the SIM in, and watch the events in a second shell with
+`ubus listen 'uqmid.modem.*'`. Note any event that is missing or whose
+fields differ from the matching `nas_get_*` call.
+
+1. **Serving system**: from the start of network search a
+   `uqmid.modem.<name>.serving_system` event arrives, and the state reaches
+   `live` without waiting 5 seconds after the modem registers. Its fields
+   match `nas_get_serving_system` called right after.
+2. **Signal**: `subscribe_indications '{"event": "signal", "thresholds":
+   [-100, -85, -70]}'`, then move the router (or shield the antenna) so the
+   RSSI crosses a threshold: `signal` events arrive with the fields of
+   `nas_get_signal_info`. `unsubscribe_indications '{"event": "signal",
+   "thresholds": [-100, -85, -70]}'`; no more `signal` events.
+3. **New SMS**: `subscribe_indications '{"event": "sms_new"}'`, send an SMS
+   to the SIM: one `sms_new` event with `storage` and `index`;
+   `wms_get_message '{"value": <index>}'` reads it. Unsubscribe, send another
+   SMS: no event.
+4. **Modem gone and back**: with both subscriptions on, unplug the modem (or
+   power-cycle it), plug it back: once the state is `live` again, step 2 and step 3
+   give events without subscribing again.
+
+## Phase 4: `phase4-dms`
+
+The DMS methods beyond uqmi, on a modem uqmid has brought up. Note any
+field that is missing or differs from what `qmicli -d <dev> --device-open-proxy
+--dms-get-ids` (and `--dms-get-model`, `--dms-get-revision`,
+`--dms-get-manufacturer`) shows on the same modem, if qmicli is at hand.
+
+1. **IDs**: `ubus call uqmid.modem.<name> dms_get_ids`. A GSM/LTE modem
+   shows `imei` and usually `imeisv`; a modem with CDMA support may add
+   `esn` and `meid`. `imei` is the same as `dms_get_imei` and `status`.
+2. **Model, revision, manufacturer**: `dms_get_model`, `dms_get_revision`,
+   `dms_get_manufacturer` each answer `{"value": ...}` with the same text
+   that `ubus call uqmid.modem.<name> status` shows.
+3. **Through uqmi**: `uqmi -s -d /dev/cdc-wdm0 --get-ids --get-model
+   --get-revision --get-manufacturer` prints the same four answers, one per
+   line.
+
 ## Phase 4: `phase4-loc`
 
 LOC and the `nmea` event (docs/ubus-api.md, service note `loc`). Do this
