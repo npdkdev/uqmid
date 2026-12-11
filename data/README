@@ -14,3 +14,4 @@ qmi-service-loc.json: libqmi data/qmi-service-loc.json at commit
   1cad48593c8335b9b18992f97bf5320b110a112a; only the service, client and id
   enum entries, the Fix Recurrence Type TLV, Register Events (0x0021),
   Start (0x0022), Stop (0x0023) and the NMEA indication (0x0026).
+qmi-service-sar.json: libqmi data/qmi-service-sar.json, commit 1cad48593c8335b9b18992f97bf5320b110a112a, whole file (RF Set State, RF Get State)

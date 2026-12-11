@@ -459,3 +459,21 @@ and how long it took.
    events come until `loc_start` is called again.
 6. **Data session**: with the interface up, `loc_start` and `loc_stop`
    leave the session up (`status` before and after).
+
+## Phase 4: `phase4-sar`
+
+SAR changes the modem's transmit power limits. Only on a router where the
+owner accepts that, and put the state back to what step 1 read at the end.
+Tested against the fake device only.
+
+1. **Read**: `ubus call uqmid.modem.<name> sar_get_state`. Note the state.
+   A modem without SAR answers `Not supported`: note the model and stop.
+2. **Set and read back**: `sar_set_state '{"value": "1"}'`, then
+   `sar_get_state` shows `1`. Note whether the modem refuses any state from
+   1 to 8 (`Invalid argument` or another error) and which.
+3. **Back**: `sar_set_state` with the state from step 1, and read it back.
+4. **uqmi**: `uqmi -s -d /dev/cdc-wdm0 --sar-rf-get-state` gives the same
+   state as step 3.
+5. **Reconnect**: after `ifdown`/`ifup` of the interface and after a USB
+   replug, note whether the state stayed or went back to 0 (the modem's
+   behaviour, not uqmid's: uqmid never sets the state on its own).
