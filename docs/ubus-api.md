@@ -160,6 +160,17 @@ and a PIN it unblocks the SIM and sets that PIN as the new one, also only
 with at least 2 PUK tries left. A SIM that waits for a PIN or PUK tries
 again when `configure` gives a new `pin`, `pincode` or `puk`.
 
+SIM card: when the card is absent, in error, or its application is in the
+illegal state, uqmid powers the SIM slot (slot 1) off, waits 3 seconds,
+powers it on, waits 5 seconds and reads the card again, as `qmi.sh` does.
+It does this once per check: the SIM is then reported `absent` (or
+`error`) until the modem reports a card change, or until the next `up`,
+which checks the card again with one more power cycle. uqmid registers for
+the UIM card status indication, so a card that is removed or inserted is
+read again without a call. While the modem waits for the SIM,
+`last_error` says why: `"No SIM"`, `"SIM error"`, `"PIN required"` or
+`"PUK required"`; it is cleared when the SIM is ready.
+
 ### `up`, `down`
 
 `up` starts the data session (what `ifup` does through the protocol
