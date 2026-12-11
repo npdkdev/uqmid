@@ -245,6 +245,6 @@ here.
 5. **During a run**: start `ubus -t 60 call uqmid.modem.<name>
    nas_network_scan` and, while it runs, the DMS request of step 1 from a
    second shell; the request answers only after the scan.
-6. **Timeout**: `request '{"service": 3, "message": 76, "timeout_ms": 1}'`
+6. **Timeout**: `request '{"service": 3, "message": 33, "timeout_ms": 1}'`
    (network scan) answers `Request timed out`, and uqmid keeps answering
    step 1 afterwards.
