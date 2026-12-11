@@ -39,6 +39,8 @@
 #define T_UNRESPONSIVE_RETRY_S 30
 /* how long to wait before asking for the operating mode again */
 #define T_RETRY_S 5
+/* longest wait between reconnects after the session failed or dropped */
+#define T_RECONNECT_MAX_S 64
 
 /* Timeout number */
 
@@ -48,6 +50,7 @@ enum {
 	N_DESTROY,
 	N_REOPEN,
 	N_RESYNC,
+	N_RECONNECT,
 };
 
 /* every state but DESTROY can lose the device or need a resync */
@@ -56,7 +59,6 @@ enum {
 static const struct value_string modem_event_names[] = {
 	{ MODEM_EV_REQ_START,			"REQ_START" },
 	{ MODEM_EV_REQ_DESTROY,			"REQ_DESTROY" },
-	{ MODEM_EV_REQ_CONFIGURED,		"REQ_CONFIGURED"},
 	{ MODEM_EV_RX_SYNC,			"RX_SYNC" },
 	{ MODEM_EV_RX_VERSION,			"RX_VERSION" },
 	{ MODEM_EV_RX_MODEL,			"RX_MODEL" },
@@ -68,12 +70,10 @@ static const struct value_string modem_event_names[] = {
 	{ MODEM_EV_RX_POWERSET,			"RX_POWERSET" },
 
 	{ MODEM_EV_REQ_SIM_TERM,		"RX_SIM_TERM" },
-	{ MODEM_EV_REQ_SIM_FAILURE,		"RX_SIM_FAILURE" },
 	{ MODEM_EV_REQ_SIM_READY,		"RX_SIM_READY" },
 
 	{ MODEM_EV_RX_GET_PROFILE_LIST,		"RX_GET_PROFILE_LIST" },
 	{ MODEM_EV_RX_MODIFIED_PROFILE,		"RX_MODIFIED_PROFILE" },
-	{ MODEM_EV_RX_CONFIGURED,		"RX_CONFIGURED" },
 
 	{ MODEM_EV_RX_SEARCHING,		"RX_SEARCHING" },
 	{ MODEM_EV_RX_UNREGISTERED,		"RX_UNREGISTERED" },
@@ -89,6 +89,9 @@ static const struct value_string modem_event_names[] = {
 	{ MODEM_EV_REQ_GONE,			"REQ_GONE" },
 	{ MODEM_EV_REQ_RESYNC,			"REQ_RESYNC" },
 	{ MODEM_EV_RX_SYNC_FAILED,		"RX_SYNC_FAILED" },
+	{ MODEM_EV_REQ_UP,			"REQ_UP" },
+	{ MODEM_EV_REQ_DOWN,			"REQ_DOWN" },
+	{ MODEM_EV_RX_PACKET_DISCONNECTED,	"RX_PACKET_DISCONNECTED" },
 	{ 0, NULL }
 };
 
@@ -415,8 +418,8 @@ static void dms_get_operating_mode_cb(struct qmi_service *service, struct qmi_re
 	int ret = 0;
 	struct qmi_dms_get_operating_mode_response res = {};
 
-	/* a resync or removal fails the request after POWEROFF was left */
-	if (modem->fi->state != MODEM_ST_POWEROFF)
+	/* a resync or removal fails the request after the state was left */
+	if (modem->fi->state != MODEM_ST_POWEROFF && modem->fi->state != MODEM_ST_POWERON)
 		return;
 
 	if (req->ret) {
@@ -436,6 +439,7 @@ static void dms_get_operating_mode_cb(struct qmi_service *service, struct qmi_re
 	if (!res.set.mode) {
 		modem_log(modem, LOGL_INFO, "Failed to get operating mode. Failed to parse message");
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_FAILED, NULL);
+		return;
 	}
 
 	modem_log(modem, LOGL_INFO, "Current in operating mode %d", res.data.mode);
@@ -487,13 +491,11 @@ static void modem_st_poweroff(struct osmo_fsm_inst *fi, uint32_t event, void *da
 		uqmi_service_send_simple(dms, qmi_set_dms_get_operating_mode_request, dms_get_operating_mode_cb, modem);
 		break;
 	case MODEM_EV_RX_POWEROFF:
-		if (modem->config.configured && !modem->state.error)
+		/* the radio is off: go on once up asks for a session */
+		if (modem->want_up && modem->config.configured)
 			osmo_fsm_inst_state_chg(fi, MODEM_ST_WAIT_UIM, 0, 0);
-		else /* stop timer and wait for the user to continue */
+		else
 			osmo_timer_del(&fi->timer);
-		break;
-	case MODEM_EV_REQ_CONFIGURED: /* when the modem reach this state, but isn't yet configured, wait for the config */
-		osmo_fsm_inst_state_chg(fi, MODEM_ST_WAIT_UIM, 0, 0);
 		break;
 	case MODEM_EV_RX_FAILED:
 		/* ask again; timeouts in a row lead to a resync */
@@ -617,9 +619,11 @@ static void modem_st_configure_modem(struct osmo_fsm_inst *fi, uint32_t event, v
 
 	switch (event) {
 	case MODEM_EV_RX_GET_PROFILE_LIST:
-		/* err */
 		if (data) {
-			/* failed to get profile list/generate a new profile */
+			/* FIXME: create a profile when the modem has none */
+			modem_log(modem, LOGL_ERROR, "No 3GPP profile to put the APN in");
+			uqmid_modem_set_last_error(modem, "Modem has no 3GPP profile");
+			osmo_fsm_inst_state_chg(fi, MODEM_ST_FAILED, 0, 0);
 		} else {
 			tx_wds_modify_profile(modem, wds, wds_modify_profile_cb, modem->qmi->wds.profile_id,
 					      modem->config.apn, modem->config.pdp_type, modem->config.username,
@@ -865,12 +869,46 @@ static void modem_st_netsearch(struct osmo_fsm_inst *fi, uint32_t event, void *d
 	}
 }
 
+/* Registered without a session: start one when up asked for it, unless a
+ * reconnect waits for its timer. */
 static void modem_st_registered_onenter(struct osmo_fsm_inst *fi, uint32_t old_state)
 {
-	osmo_fsm_inst_state_chg(fi, MODEM_ST_START_IFACE, 5, 0);
+	struct modem *modem = fi->priv;
+
+	if (modem->want_up && !modem->reconnect_pending)
+		osmo_fsm_inst_state_chg(fi, MODEM_ST_START_IFACE, 0, 0);
+}
+
+static void modem_bearer_clear(struct modem *modem)
+{
+	memset(&modem->brearer, 0, sizeof(modem->brearer));
+}
+
+/* The session failed to start or the network dropped it. With autoconnect
+ * try again after a growing wait, otherwise give up until the next up. */
+static void modem_session_lost(struct osmo_fsm_inst *fi, const char *reason)
+{
+	struct modem *modem = fi->priv;
+
+	modem_bearer_clear(modem);
+	uqmid_modem_set_last_error(modem, reason);
+
+	if (!modem->want_up || !modem->config.autoconnect) {
+		modem->want_up = false;
+		osmo_fsm_inst_state_chg(fi, MODEM_ST_REGISTERED, 0, 0);
+		return;
+	}
+
+	modem->backoff = modem->backoff ? modem->backoff * 2 : 1;
+	if (modem->backoff > T_RECONNECT_MAX_S)
+		modem->backoff = T_RECONNECT_MAX_S;
+	modem_log(modem, LOGL_INFO, "Reconnecting in %u seconds", modem->backoff);
+	modem->reconnect_pending = true;
+	osmo_fsm_inst_state_chg(fi, MODEM_ST_REGISTERED, modem->backoff, N_RECONNECT);
 }
 static void modem_st_registered(struct osmo_fsm_inst *fi, uint32_t event, void *data)
 {
+	/* nothing to do: every event here is a late answer */
 }
 
 static void wds_start_network_cb(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg)
@@ -927,20 +965,51 @@ wds_stop_network_cb(struct qmi_service *service, struct qmi_request *req, struct
 	struct modem *modem = req->cb_data;
 	int ret;
 
-	ret = msg ? qmi_parse_wds_stop_network_response(msg) : req->ret;
-	if (ret) {
-		modem_log(modem, LOGL_INFO, "Failed to stop network.");
-		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_FAILED, NULL);
-		return;
+	ret = req->ret ? req->ret : (msg ? qmi_parse_wds_stop_network_response(msg) : 0);
+	/* NO_EFFECT and INVALID_HANDLE: there is no such session any more */
+	if (ret && ret != QMI_PROTOCOL_ERROR_NO_EFFECT && ret != QMI_PROTOCOL_ERROR_INVALID_HANDLE) {
+		modem_log(modem, LOGL_ERROR, "Failed to stop network. %d/%s", ret, uqmid_error_str(ret));
+		uqmid_modem_set_last_error(modem, "Stop network failed");
 	}
 
 	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_DISABLE_AUTOCONNECT_SUCCESS, NULL);
+}
+
+/* WDS packet service status indication */
+#define QMI_WDS_IND_PACKET_SERVICE_STATUS 0x0022
+
+static void wds_packet_service_ind_cb(struct qmi_service *service, struct qmi_msg *msg, void *data)
+{
+	struct modem *modem = data;
+	struct qmi_wds_packet_service_status_indication res = {};
+	bool connected;
+	int reason = 0, ip_family = 4;
+
+	if (qmi_parse_wds_packet_service_status_indication(msg, &res) || !res.set.connection_status)
+		return;
+
+	connected = res.data.connection_status.status == QMI_WDS_CONNECTION_STATUS_CONNECTED;
+	if (!connected && res.set.call_end_reason)
+		reason = res.data.call_end_reason;
+	if (res.set.ip_family)
+		ip_family = res.data.ip_family;
+
+	modem_log(modem, LOGL_INFO, "Packet service %s (IPv%d, call end reason %d)",
+		  connected ? "connected" : "disconnected", ip_family, reason);
+	uqmid_ubus_packet_service_event(modem, connected, ip_family, reason);
+
+	if (!connected)
+		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_PACKET_DISCONNECTED, NULL);
 }
 
 static void modem_st_start_iface_onenter(struct osmo_fsm_inst *fi, uint32_t old_state)
 {
 	struct modem *modem = fi->priv;
 	struct qmi_service *wds = uqmi_service_find(modem->qmi, QMI_SERVICE_WDS);
+
+	/* the indication goes to the client that started the session */
+	uqmi_service_remove_indication(wds, QMI_WDS_IND_PACKET_SERVICE_STATUS, wds_packet_service_ind_cb, modem);
+	uqmi_service_register_indication(wds, QMI_WDS_IND_PACKET_SERVICE_STATUS, wds_packet_service_ind_cb, modem);
 
 	fi->N = 0;
 	tx_wds_start_network(modem, wds, wds_start_network_cb, modem->qmi->wds.profile_id, modem->qmi->wds.ip_family);
@@ -961,9 +1030,6 @@ static void modem_st_start_iface(struct osmo_fsm_inst *fi, uint32_t event, void 
 	case MODEM_EV_RX_FAILED:
 		reason = (long) data;
 		switch (reason) {
-		case QMI_PROTOCOL_ERROR_CALL_FAILED:
-			fi->T = N_RESEND;
-			break;
 		case QMI_PROTOCOL_ERROR_NO_EFFECT:
 			/* No effect means it already started a connection,
 			 * but we didn't got packet_data_handle out of it.
@@ -972,13 +1038,15 @@ static void modem_st_start_iface(struct osmo_fsm_inst *fi, uint32_t event, void 
 			tx_wds_stop_network(modem, wds, wds_stop_network_cb, 0xffffffff, &disable_autoconnect);
 			break;
 		default:
-			uqmid_modem_set_error(modem, "Start Iface/Network failed!");
-			osmo_fsm_inst_state_chg(fi, MODEM_ST_POWEROFF, 0, 0);
+			modem_session_lost(fi, reason > 0 ? uqmid_error_str(reason) : "Start network failed");
 			break;
 		}
 		break;
 	case MODEM_EV_RX_SUCCEED:
 		osmo_fsm_inst_state_chg(fi, MODEM_ST_LIVE, 0, 0);
+		break;
+	case MODEM_EV_RX_PACKET_DISCONNECTED:
+		/* stopping a stale session on the way to a new one */
 		break;
 	}
 }
@@ -1017,6 +1085,7 @@ static void wds_get_current_settings_cb(struct qmi_service *service, struct qmi_
 
 	memset(&modem->brearer.dns1, 0, sizeof(modem->brearer.dns1));
 	memset(&modem->brearer.dns2, 0, sizeof(modem->brearer.dns2));
+	modem->brearer.mtu = res.set.mtu ? res.data.mtu : 0;
 
 	switch (res.data.ip_family) {
 	case QMI_WDS_IP_FAMILY_IPV4:
@@ -1076,21 +1145,52 @@ static void wds_get_current_settings_cb(struct qmi_service *service, struct qmi_
 	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_SUCCEED, NULL);
 }
 
+static void modem_stop_session(struct modem *modem)
+{
+	struct qmi_service *wds = uqmi_service_find(modem->qmi, QMI_SERVICE_WDS);
+	bool disable_autoconnect = false;
+
+	tx_wds_stop_network(modem, wds, wds_stop_network_cb, modem->qmi->wds.packet_handle, &disable_autoconnect);
+}
+
 static void modem_st_live_onenter(struct osmo_fsm_inst *fi, uint32_t old_state)
 {
 	struct modem *modem = fi->priv;
 	struct qmi_service *wds = uqmi_service_find(modem->qmi, QMI_SERVICE_WDS);
 
+	modem->backoff = 0;
+	modem->brearer.start = time(NULL);
+	/* down came while the session was starting */
+	if (!modem->want_up) {
+		modem_stop_session(modem);
+		return;
+	}
 	tx_wds_get_current_settings(modem, wds, wds_get_current_settings_cb);
-	/* TODO: register to indications */
 }
 
 static void modem_st_live(struct osmo_fsm_inst *fi, uint32_t event, void *data)
 {
+	struct modem *modem = fi->priv;
+
 	switch (event) {
 	case MODEM_EV_RX_FAILED:
+		/* FIXME: the settings could not be read; the session stays */
 		break;
 	case MODEM_EV_RX_SUCCEED:
+		break;
+	case MODEM_EV_RX_DISABLE_AUTOCONNECT_SUCCESS:
+		/* stopped by down */
+		modem_bearer_clear(modem);
+		osmo_fsm_inst_state_chg(fi, MODEM_ST_REGISTERED, 0, 0);
+		break;
+	case MODEM_EV_RX_PACKET_DISCONNECTED:
+		if (!modem->want_up) {
+			/* the indication of our own stop */
+			modem_bearer_clear(modem);
+			osmo_fsm_inst_state_chg(fi, MODEM_ST_REGISTERED, 0, 0);
+			break;
+		}
+		modem_session_lost(fi, "Connection lost");
 		break;
 	}
 }
@@ -1148,6 +1248,12 @@ static int modem_fsm_timer_cb(struct osmo_fsm_inst *fi)
 		uqmi_service_send_simple(service, qmi_set_nas_get_serving_system_request, get_serving_system_cb, modem);
 		osmo_timer_schedule(&fi->timer, NAS_SERVICE_POLL_TIMEOUT_S, 0);
 		break;
+	case MODEM_ST_REGISTERED:
+		/* the reconnect wait is over */
+		modem->reconnect_pending = false;
+		if (modem->want_up)
+			osmo_fsm_inst_state_chg(fi, MODEM_ST_START_IFACE, 0, 0);
+		break;
 	case MODEM_ST_START_IFACE:
 		switch (fi->T) {
 		case N_RESEND:
@@ -1196,6 +1302,35 @@ static void modem_fsm_allstate_action(struct osmo_fsm_inst *fi, uint32_t event, 
 		/* set before the state change: the state event carries it */
 		uqmid_modem_set_last_error(modem, "Device removed");
 		osmo_fsm_inst_state_chg(fi, MODEM_ST_GONE, T_GONE_POLL_S, N_REOPEN);
+		break;
+	case MODEM_EV_REQ_UP:
+		switch (fi->state) {
+		case MODEM_ST_POWEROFF:
+			osmo_fsm_inst_state_chg(fi, MODEM_ST_WAIT_UIM, 0, 0);
+			break;
+		case MODEM_ST_REGISTERED:
+			osmo_timer_del(&fi->timer);
+			modem->reconnect_pending = false;
+			osmo_fsm_inst_state_chg(fi, MODEM_ST_START_IFACE, 0, 0);
+			break;
+		default:
+			/* the states on the way to REGISTERED look at want_up */
+			break;
+		}
+		break;
+	case MODEM_EV_REQ_DOWN:
+		switch (fi->state) {
+		case MODEM_ST_LIVE:
+			modem_stop_session(modem);
+			break;
+		case MODEM_ST_REGISTERED:
+			osmo_timer_del(&fi->timer);
+			modem->reconnect_pending = false;
+			break;
+		default:
+			/* START_IFACE stops the session once it is up */
+			break;
+		}
 		break;
 	case MODEM_EV_REQ_RESYNC:
 		switch (fi->state) {
@@ -1261,8 +1396,7 @@ static const struct osmo_fsm_state modem_states[] = {
 		.in_event_mask = S(MODEM_EV_RX_POWEROFF)
 				 | S(MODEM_EV_RX_POWERON)
 				 | S(MODEM_EV_RX_POWERSET)
-				 | S(MODEM_EV_RX_FAILED)
-				 | S(MODEM_EV_REQ_CONFIGURED),
+				 | S(MODEM_EV_RX_FAILED),
 		.out_state_mask = S(MODEM_ST_CONFIGURE_MODEM)
 				  | LIFECYCLE_STATES
 				  | S(MODEM_ST_WAIT_UIM),
@@ -1278,10 +1412,9 @@ static const struct osmo_fsm_state modem_states[] = {
 		.onenter = modem_st_wait_uim_onenter,
 	},
 	[MODEM_ST_CONFIGURE_MODEM] = {
-		.in_event_mask = S(MODEM_EV_RX_CONFIGURED)
-				 | S(MODEM_EV_RX_GET_PROFILE_LIST)
+		.in_event_mask = S(MODEM_EV_RX_GET_PROFILE_LIST)
 				 | S(MODEM_EV_RX_MODIFIED_PROFILE),
-		.out_state_mask = S(MODEM_ST_CONFIGURE_KERNEL) | LIFECYCLE_STATES,
+		.out_state_mask = S(MODEM_ST_CONFIGURE_KERNEL) | S(MODEM_ST_FAILED) | LIFECYCLE_STATES,
 		.name = "CONFIGURE_MODEM",
 		.action = modem_st_configure_modem,
 		.onenter = modem_st_configure_modem_onenter,
@@ -1315,7 +1448,11 @@ static const struct osmo_fsm_state modem_states[] = {
 		.onenter = modem_st_netsearch_onenter,
 	},
 	[MODEM_ST_REGISTERED] = {
-		.in_event_mask = 0,
+		/* late answers from the session that just ended */
+		.in_event_mask = S(MODEM_EV_RX_SUCCEED)
+				 | S(MODEM_EV_RX_FAILED)
+				 | S(MODEM_EV_RX_DISABLE_AUTOCONNECT_SUCCESS)
+				 | S(MODEM_EV_RX_PACKET_DISCONNECTED),
 		.out_state_mask = S(MODEM_ST_START_IFACE) | LIFECYCLE_STATES,
 		.name = "REGISTERED",
 		.action = modem_st_registered,
@@ -1324,15 +1461,18 @@ static const struct osmo_fsm_state modem_states[] = {
 	[MODEM_ST_START_IFACE] = {
 		.in_event_mask = S(MODEM_EV_RX_SUCCEED)
 				 | S(MODEM_EV_RX_FAILED)
-				 | S(MODEM_EV_RX_DISABLE_AUTOCONNECT_SUCCESS),
-		.out_state_mask = S(MODEM_ST_LIVE) | LIFECYCLE_STATES | S(MODEM_ST_POWEROFF),
+				 | S(MODEM_EV_RX_DISABLE_AUTOCONNECT_SUCCESS)
+				 | S(MODEM_EV_RX_PACKET_DISCONNECTED),
+		.out_state_mask = S(MODEM_ST_LIVE) | S(MODEM_ST_REGISTERED) | LIFECYCLE_STATES,
 		.name = "START_IFACE",
 		.action = modem_st_start_iface,
 		.onenter = modem_st_start_iface_onenter,
 	},
 	[MODEM_ST_LIVE] = {
-		.in_event_mask = S(MODEM_EV_RX_SUCCEED) | S(MODEM_EV_RX_FAILED),
-		.out_state_mask = LIFECYCLE_STATES,
+		.in_event_mask = S(MODEM_EV_RX_SUCCEED) | S(MODEM_EV_RX_FAILED)
+				 | S(MODEM_EV_RX_DISABLE_AUTOCONNECT_SUCCESS)
+				 | S(MODEM_EV_RX_PACKET_DISCONNECTED),
+		.out_state_mask = S(MODEM_ST_REGISTERED) | LIFECYCLE_STATES,
 		.name = "LIVE",
 		.action = modem_st_live,
 		.onenter = modem_st_live_onenter,
@@ -1370,7 +1510,8 @@ static struct osmo_fsm modem_fsm = {
 	.name = "MODEM",
 	.states = modem_states,
 	.num_states = ARRAY_SIZE(modem_states),
-	.allstate_event_mask = S(MODEM_EV_REQ_DESTROY) | S(MODEM_EV_REQ_GONE) | S(MODEM_EV_REQ_RESYNC),
+	.allstate_event_mask = S(MODEM_EV_REQ_DESTROY) | S(MODEM_EV_REQ_GONE) | S(MODEM_EV_REQ_RESYNC)
+			       | S(MODEM_EV_REQ_UP) | S(MODEM_EV_REQ_DOWN),
 	.allstate_action = modem_fsm_allstate_action,
 	//    .cleanup = modem_fsm_cleanup,
 	.timer_cb = modem_fsm_timer_cb,

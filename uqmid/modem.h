@@ -25,6 +25,7 @@
 #include "sim.h"
 #include <libubus.h>
 #include <netinet/in.h>
+#include <time.h>
 
 #define PATH_LEN 128
 
@@ -38,6 +39,10 @@ struct modem_config {
 	char *puk;
 	bool roaming;
 	uint8_t pdp_type;
+	/* reconnect with backoff when the network drops the session */
+	bool autoconnect;
+	/* 0: keep the MTU the modem reports */
+	uint32_t mtu;
 };
 
 struct wwan_conf {
@@ -112,7 +117,17 @@ struct modem {
 		struct sockaddr_in6 v6;
 		struct sockaddr_storage dns1;
 		struct sockaddr_storage dns2;
+		uint32_t mtu;
+		/* when the session came up, for status' uptime */
+		time_t start;
 	} brearer;
+
+	/* the protocol handler asked for a data session (up), see docs/ubus-api.md */
+	bool want_up;
+	/* seconds to wait before the next reconnect, doubles up to a limit */
+	unsigned int backoff;
+	/* a reconnect timer runs in REGISTERED */
+	bool reconnect_pending;
 
 	struct {
 		/*! sim_fsm instance */
@@ -144,8 +159,12 @@ struct modem {
 	struct osmo_fsm_inst *fi;
 };
 
+extern struct list_head uqmid_modems;
+
 int uqmid_modem_add(const char *name, const char *device, bool qmi_over_mbim);
 int uqmid_modem_reachable(struct modem *modem);
+int uqmid_modem_up(struct modem *modem);
+int uqmid_modem_down(struct modem *modem);
 int uqmid_modem_open(struct modem *modem);
 void uqmid_modem_close(struct modem *modem);
 void uqmid_modem_set_last_error(struct modem *modem, const char *error);

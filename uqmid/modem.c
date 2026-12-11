@@ -156,6 +156,10 @@ uqmid_modem_add(const char *name, const char *device, bool qmi_over_mbim)
 		goto err;
 	modem->sim.use_uim = true;
 	modem->wwan.skip_configuration = uqmid_test_mode;
+	/* defaults of configure, see docs/ubus-api.md */
+	modem->config.roaming = true;
+	modem->config.autoconnect = true;
+	modem->config.pdp_type = QMI_WDS_PDP_TYPE_IPV4;
 
 	modem->fi = modem_fsm_alloc(modem);
 	modem->sim.fi = sim_fsm_alloc(modem);
@@ -217,7 +221,33 @@ uqmid_modem_remove(struct modem *modem)
 int
 uqmid_modem_configured(struct modem *modem)
 {
-	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_REQ_CONFIGURED, NULL);
+	/* only stores the settings: the session starts with up */
+	modem->config.configured = true;
+	return 0;
+}
+
+/* Ask for a data session. -ENODEV while the device is gone, -EINVAL
+ * before configure. */
+int
+uqmid_modem_up(struct modem *modem)
+{
+	if (!modem->qmi)
+		return -ENODEV;
+	if (!modem->config.configured)
+		return -EINVAL;
+
+	modem->want_up = true;
+	modem->backoff = 0;
+	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_REQ_UP, NULL);
+	return 0;
+}
+
+/* Stop the data session and keep the modem registered. */
+int
+uqmid_modem_down(struct modem *modem)
+{
+	modem->want_up = false;
+	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_REQ_DOWN, NULL);
 	return 0;
 }
 

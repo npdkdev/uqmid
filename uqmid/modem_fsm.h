@@ -24,9 +24,7 @@ enum modem_fsm_state {
 
 enum modem_fsm_event {
 	MODEM_EV_REQ_START,
-	MODEM_EV_REQ_CONFIGURED,
 
-	MODEM_EV_REQ_SIM_FAILURE,
 	MODEM_EV_REQ_SIM_READY,
 	MODEM_EV_REQ_SIM_TERM,
 
@@ -44,9 +42,7 @@ enum modem_fsm_event {
 
 	MODEM_EV_RX_GET_PROFILE_LIST,
 	MODEM_EV_RX_MODIFIED_PROFILE,
-	MODEM_EV_RX_CONFIGURED,
 
-	MODEM_EV_RX_GET_SERVING_SYSTEM,
 	MODEM_EV_RX_REGISTERED,
 	MODEM_EV_RX_UNREGISTERED,
 	MODEM_EV_RX_SEARCHING,
@@ -63,7 +59,14 @@ enum modem_fsm_event {
 	MODEM_EV_REQ_GONE, /* the device node failed or went away */
 	MODEM_EV_REQ_RESYNC, /* requests time out: forget the clients, CTL sync */
 	MODEM_EV_RX_SYNC_FAILED,
+	MODEM_EV_REQ_UP, /* the protocol handler wants a data session */
+	MODEM_EV_REQ_DOWN, /* ... and no longer */
+	MODEM_EV_RX_PACKET_DISCONNECTED, /* the session ended (indication) */
+	_MODEM_EV_MAX
 };
+
+/* event masks are 32 bits wide */
+_Static_assert(_MODEM_EV_MAX <= 32, "too many modem FSM events");
 
 
 struct modem;
