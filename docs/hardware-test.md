@@ -197,3 +197,31 @@ own; every step below sends at most one SMS, to the SIM in the modem.
    "send_message_target": "<the SIM's own number>"}'`. Expect no error and
    the SMS back on the SIM (step 1). Note any error and the operator.
 
+## Phase 2: `nas`
+
+Run each with the modem added and the SIM registered, and compare with
+`uqmi -s -d /dev/cdc-wdm0 <option>` on the same modem (stop uqmid first, or
+use another router with the same modem). Note any reply that differs, and
+any field that prints `unknown`.
+
+1. **Serving system and system info**: `nas_get_serving_system` and
+   `nas_get_system_info`; compare with `--get-serving-system` and
+   `--get-system-info`.
+2. **Signal**: `nas_get_signal_info` on LTE, and on 5G NR where the modem
+   and the network have it (`nr5g` and `nr5g_*` fields).
+3. **Cells**: `nas_get_cell_location_info` and `nas_get_lte_cphy_ca_info`;
+   on a site with carrier aggregation the `secondary_N` entries show.
+   `nas_get_tx_rx_info '{"value": "lte"}'` (and `5gnr` where supported).
+4. **Selection**: `nas_get_plmn`, then `nas_set_system_selection
+   '{"set_network_modes": "lte"}'`, `nas_get_serving_system` (still on LTE),
+   and back with `'{"set_network_modes": "all"}'`. Then
+   `'{"set_network_roaming": "off"}'` and back to `any`.
+5. **Manual PLMN**: only if the owner wants to test it: `nas_set_plmn` with
+   the home network's mcc and mnc, `nas_get_plmn` shows `manual`; then
+   `nas_set_plmn '{"mcc": "0", "mnc": "0"}'` and `nas_get_plmn` shows
+   `automatic`. Make sure the modem registers again afterwards.
+6. **Register**: `nas_initiate_network_register`; the modem stays (or gets)
+   registered.
+7. **Scan**: `ubus -t 60 call uqmid.modem.<name> nas_network_scan`. Note how
+   long it takes; it must finish under 30 seconds or answer
+   `Request timed out`. `nas_get_signal_info` answers right after it.
