@@ -81,6 +81,9 @@ struct osmo_fsm {
 	const struct value_string *event_names;
 	/*! graceful exit function, called at the beginning of termination */
 	void (*pre_term)(struct osmo_fsm_inst *fi, enum osmo_fsm_term_cause cause);
+	/*! uqmid: called on every change to another state, before the new
+	 * state's onenter */
+	void (*state_chg_cb)(struct osmo_fsm_inst *fi, uint32_t old_state);
 };
 
 /*! a single instanceof an osmocom finite state machine */
