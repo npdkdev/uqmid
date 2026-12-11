@@ -24,6 +24,7 @@
 #include "services.h"
 #include "wwan.h"
 #include "ubus.h"
+#include "events.h"
 
 #define S(x) (1 << (x))
 
@@ -790,6 +791,26 @@ static void subscribe_result_cb(struct qmi_service *service, struct qmi_request 
 	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_SUBSCRIBED, (void *)(long)le16_to_cpu(req->msg->svc.message));
 }
 
+/* the registration state of a serving system answer or indication */
+static void nas_registration_state(struct modem *modem, uint8_t state)
+{
+	modem_log(modem, LOGL_INFO, "Network registration state %d", state);
+
+	switch (state) {
+	case QMI_NAS_REGISTRATION_STATE_REGISTERED:
+		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_REGISTERED, NULL);
+		return;
+	case QMI_NAS_REGISTRATION_STATE_NOT_REGISTERED:
+	case QMI_NAS_REGISTRATION_STATE_UNKNOWN:
+	case QMI_NAS_REGISTRATION_STATE_REGISTRATION_DENIED:
+		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_UNREGISTERED, NULL);
+		return;
+	case QMI_NAS_REGISTRATION_STATE_NOT_REGISTERED_SEARCHING:
+		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_SEARCHING, NULL);
+		return;
+	}
+}
+
 static void get_serving_system_cb(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg)
 {
 	struct modem *modem = req->cb_data;
@@ -815,21 +836,20 @@ static void get_serving_system_cb(struct qmi_service *service, struct qmi_reques
 		return;
 	}
 
-	modem_log(modem, LOGL_INFO, "Network registration state %d", res.data.serving_system.registration_state);
+	nas_registration_state(modem, res.data.serving_system.registration_state);
+}
 
-	switch (res.data.serving_system.registration_state) {
-	case QMI_NAS_REGISTRATION_STATE_REGISTERED:
-		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_REGISTERED, NULL);
-		return;
-	case QMI_NAS_REGISTRATION_STATE_NOT_REGISTERED:
-	case QMI_NAS_REGISTRATION_STATE_UNKNOWN:
-	case QMI_NAS_REGISTRATION_STATE_REGISTRATION_DENIED:
-		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_UNREGISTERED, NULL);
-		return;
-	case QMI_NAS_REGISTRATION_STATE_NOT_REGISTERED_SEARCHING:
-		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_SEARCHING, NULL);
-		return;
-	}
+#define QMI_NAS_IND_SERVING_SYSTEM 0x0024
+
+/* NAS serving system indication: the serving_system event, and while the
+ * modem searches a network, its registration state (no wait for the poll) */
+static void nas_serving_system_ind_cb(struct qmi_service *service, struct qmi_msg *msg, void *data)
+{
+	struct modem *modem = data;
+	int state = uqmid_events_serving_system(modem, msg);
+
+	if (modem->fi->state == MODEM_ST_NETSEARCH && state >= 0)
+		nas_registration_state(modem, state);
 }
 
 static void nas_force_search_cb(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg)
@@ -848,12 +868,21 @@ static void modem_st_netsearch_onenter(struct osmo_fsm_inst *fi, uint32_t old_st
 {
 	struct modem *modem = fi->priv;
 	struct qmi_service *nas = uqmi_service_find(modem->qmi, QMI_SERVICE_NAS);
-	tx_nas_subscribe_nas_events(modem, nas, 1, subscribe_result_cb);
+
+	/* no NAS: the poll in the timer says so */
+	if (!nas)
+		return;
+
+	/* the serving_system event and the subscribed ones (docs/ubus-api.md) */
+	uqmi_service_remove_indication(nas, QMI_NAS_IND_SERVING_SYSTEM, nas_serving_system_ind_cb, modem);
+	uqmi_service_register_indication(nas, QMI_NAS_IND_SERVING_SYSTEM, nas_serving_system_ind_cb, modem);
+	uqmid_events_modem_ready(modem, nas, subscribe_result_cb);
 }
 
 static void modem_st_netsearch(struct osmo_fsm_inst *fi, uint32_t event, void *data)
 {
-	/* polls serving system; the indication comes with the events (phase 5) */
+	/* polls serving system every 5 s; a serving system indication
+	 * (nas_serving_system_ind_cb) does not wait for the poll */
 	struct modem *modem = fi->priv;
 	struct qmi_service *nas = uqmi_service_find(modem->qmi, QMI_SERVICE_NAS);
 
