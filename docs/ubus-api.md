@@ -740,6 +740,15 @@ uqmi quirks kept on purpose (same requests as uqmi):
   command of the line wherever they stand (uqmi runs the options first),
   the last one counting; the commands stop at the first one that fails.
 
+A logical channel belongs to the QMI client that opened it, and the modem
+closes it when that client is released. uqmi released its client when it
+exited, so a channel lived for one uqmi call. `uim_open_logical_channel`
+therefore runs on a client of its own (`own_client`), released when the
+call ends: open, APDUs on the channel and close go in one `uqmi` call
+(`--uim-slot 1 --uim-channel-open <aid> --uim-channel-id <id>
+--uim-apdu-send <apdu> --uim-channel-close`). This also keeps channels
+that nobody closes from filling the card.
+
 `uim_power_off` acts on the card that uqmid's own SIM state machine
 watches: on a modem that sends the card status indication, uqmid sees the
 card go away as it would on a hot swap (docs/hardware-test.md, phase 2,

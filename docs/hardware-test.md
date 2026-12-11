@@ -86,9 +86,12 @@ With the modem added and idle. Compare each answer with what upstream
    `UIM-Slot not set. Use --uim-slot <slot> to set it.` and the SIM stays
    on.
 5. **Logical channel**: only if the card has an application to select
-   (e.g. the USIM AID from `uim_get_sim_state`'s card, or one the owner
-   knows): `uim_open_logical_channel '{"uim_slot": "1", "value": "<aid>"}'`,
-   note `channel_id`, `sw1`, `sw2`; then `uim_send_apdu` with that
-   `uim_channel_id` and a harmless READ command, then
-   `uim_close_logical_channel`. Modems without these messages answer
-   `Not supported`; note which.
+   (e.g. the USIM AID from the card, or one the owner knows), in one call:
+   `ubus call uqmid.modem.<name> uqmi '{"args": ["--uim-slot", "1",
+   "--uim-channel-open", "<aid>", "--uim-channel-id", "<id>",
+   "--uim-apdu-send", "<harmless READ>", "--uim-channel-close"]}'`, with
+   `<id>` the `channel_id` a first open answered. Note `sw1`, `sw2` and the
+   APDU response. Then open again with `uim_open_logical_channel` alone,
+   and check that a second, separate `uim_send_apdu` on that channel is
+   refused (the channel closed with its client, as after a uqmi call).
+   Modems without these messages answer `Not supported`; note which.
