@@ -25,6 +25,10 @@
 
 #include <libubox/blobmsg.h>
 
+#include <ctype.h>
+#include <errno.h>
+#include <inttypes.h>
+
 /* According to libqmi, a value of -32768 in 5G
  * indicates that the modem is not connected. */
 #define _5GNR_NOT_CONNECTED_VALUE	-32768
@@ -160,21 +164,24 @@ do_sel_network(void)
 	return QMI_CMD_DONE;
 }
 
+/* the names of --set-network-modes, also printed by --get-system-selection */
+static const struct nas_mode {
+	char name[9];
+	uint8_t val;
+} nas_modes[] = {
+	{ "cdma", QMI_NAS_RAT_MODE_PREFERENCE_CDMA_1X | QMI_NAS_RAT_MODE_PREFERENCE_CDMA_1XEVDO },
+	{ "td-scdma", QMI_NAS_RAT_MODE_PREFERENCE_TD_SCDMA },
+	{ "gsm", QMI_NAS_RAT_MODE_PREFERENCE_GSM },
+	{ "umts", QMI_NAS_RAT_MODE_PREFERENCE_UMTS },
+	{ "lte", QMI_NAS_RAT_MODE_PREFERENCE_LTE },
+	{ "5gnr", QMI_NAS_RAT_MODE_PREFERENCE_5GNR },
+};
+
 #define cmd_nas_set_network_modes_cb no_cb
 static enum qmi_cmd_result
 cmd_nas_set_network_modes_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg, char *arg)
 {
-	static const struct {
-		const char *name;
-		QmiNasRatModePreference val;
-	} modes[] = {
-		{ "cdma", QMI_NAS_RAT_MODE_PREFERENCE_CDMA_1X | QMI_NAS_RAT_MODE_PREFERENCE_CDMA_1XEVDO },
-		{ "td-scdma", QMI_NAS_RAT_MODE_PREFERENCE_TD_SCDMA },
-		{ "gsm", QMI_NAS_RAT_MODE_PREFERENCE_GSM },
-		{ "umts", QMI_NAS_RAT_MODE_PREFERENCE_UMTS },
-		{ "lte", QMI_NAS_RAT_MODE_PREFERENCE_LTE },
-		{ "5gnr", QMI_NAS_RAT_MODE_PREFERENCE_5GNR },
-	};
+	const struct nas_mode *modes = nas_modes;
 	QmiNasRatModePreference val = 0;
 	char *word;
 	int i;
@@ -184,7 +191,7 @@ cmd_nas_set_network_modes_prepare(struct qmi_dev *qmi, struct qmi_request *req, 
 	     word = strtok(NULL, ",")) {
 		bool found = false;
 
-		for (i = 0; i < ARRAY_SIZE(modes); i++) {
+		for (i = 0; i < ARRAY_SIZE(nas_modes); i++) {
 			if (strcmp(word, modes[i].name) != 0 &&
 				strcmp(word, "all") != 0)
 				continue;
@@ -1134,6 +1141,398 @@ static enum qmi_cmd_result
 cmd_nas_get_plmn_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg, char *arg)
 {
 	qmi_set_nas_get_system_selection_preference_request(msg);
+	return QMI_CMD_REQUEST;
+}
+
+/*
+ * Methods beyond uqmi (phase 4, docs/ubus-api.md "Service `nas`").
+ * Band class numbers: libqmi's QmiNasActiveBand; bandwidths: libqmi's
+ * QmiNasDLBandwidth (values only, no libqmi code).
+ */
+
+#define cmd_nas_set_band_preference_cb no_cb
+static enum qmi_cmd_result
+cmd_nas_set_band_preference_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg, char *arg)
+{
+	size_t len;
+
+	if (!strncasecmp(arg, "0x", 2))
+		arg += 2;
+	len = strlen(arg);
+	if (!len || len > 16 || strspn(arg, "0123456789abcdefABCDEF") != len)
+		return uqmi_add_error("Invalid band preference");
+
+	qmi_set(&sel_req, band_preference, strtoull(arg, NULL, 16));
+	return do_sel_network();
+}
+
+#define cmd_nas_set_lte_bands_cb no_cb
+static enum qmi_cmd_result
+cmd_nas_set_lte_bands_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg, char *arg)
+{
+	uint64_t mask[4] = {};
+	bool extended = false;
+	char *word, *err;
+
+	for (word = strtok(arg, ","); word; word = strtok(NULL, ",")) {
+		unsigned long band;
+
+		if (!isdigit((unsigned char) *word))
+			return uqmi_add_error("Invalid LTE band");
+		band = strtoul(word, &err, 10);
+		if (*err || band < 1 || band > 256)
+			return uqmi_add_error("Invalid LTE band");
+		band--;
+		mask[band / 64] |= 1ULL << (band % 64);
+		if (band >= 64)
+			extended = true;
+	}
+	if (!mask[0] && !mask[1] && !mask[2] && !mask[3])
+		return uqmi_add_error("Invalid LTE band");
+
+	if (extended) {
+		sel_req.set.extended_lte_band_preference = 1;
+		memcpy(&sel_req.data.extended_lte_band_preference, mask, sizeof(mask));
+	} else {
+		qmi_set(&sel_req, lte_band_preference, mask[0]);
+	}
+	return do_sel_network();
+}
+
+static void
+cmd_nas_get_system_selection_cb(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg)
+{
+	struct qmi_nas_get_system_selection_preference_response res;
+	static const char * const sel_modes[] = {
+		[QMI_NAS_NETWORK_SELECTION_PREFERENCE_AUTOMATIC] = "automatic",
+		[QMI_NAS_NETWORK_SELECTION_PREFERENCE_MANUAL] = "manual",
+	};
+	char buf[20];
+	void *c, *a;
+	int i;
+
+	qmi_parse_nas_get_system_selection_preference_response(msg, &res);
+
+	c = blobmsg_open_table(&status, NULL);
+	if (res.set.mode_preference) {
+		a = blobmsg_open_array(&status, "mode_preference");
+		for (i = 0; i < ARRAY_SIZE(nas_modes); i++)
+			if (res.data.mode_preference & nas_modes[i].val)
+				blobmsg_add_string(&status, NULL, nas_modes[i].name);
+		blobmsg_close_array(&status, a);
+	}
+	if (res.set.band_preference) {
+		snprintf(buf, sizeof(buf), "%" PRIx64, res.data.band_preference);
+		blobmsg_add_string(&status, "band_preference", buf);
+	}
+	if (res.set.extended_lte_band_preference || res.set.lte_band_preference) {
+		const uint64_t *mask = &res.data.lte_band_preference;
+		int n = 64;
+
+		if (res.set.extended_lte_band_preference) {
+			mask = &res.data.extended_lte_band_preference.mask_low;
+			n = 256;
+		}
+		a = blobmsg_open_array(&status, "lte_band_preference");
+		for (i = 0; i < n; i++)
+			if (mask[i / 64] & (1ULL << (i % 64)))
+				blobmsg_add_u32(&status, NULL, i + 1);
+		blobmsg_close_array(&status, a);
+	}
+	if (res.set.roaming_preference) {
+		const char *s;
+
+		switch (res.data.roaming_preference) {
+		case QMI_NAS_ROAMING_PREFERENCE_OFF: s = "off"; break;
+		case QMI_NAS_ROAMING_PREFERENCE_NOT_OFF: s = "only"; break;
+		case QMI_NAS_ROAMING_PREFERENCE_NOT_FLASHING: s = "not_flashing"; break;
+		case QMI_NAS_ROAMING_PREFERENCE_ANY: s = "any"; break;
+		default: s = "unknown"; break;
+		}
+		blobmsg_add_string(&status, "roaming_preference", s);
+	}
+	if (res.set.network_selection_preference)
+		blobmsg_add_string(&status, "network_selection",
+				   PRINT_ENUM(sel_modes, res.data.network_selection_preference));
+	blobmsg_close_table(&status, c);
+}
+
+#define cmd_nas_get_system_selection_prepare cmd_nas_get_plmn_prepare
+
+static void
+cmd_nas_get_home_network_cb(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg)
+{
+	struct qmi_nas_get_home_network_response res;
+	void *c;
+
+	qmi_parse_nas_get_home_network_response(msg, &res);
+
+	c = blobmsg_open_table(&status, NULL);
+	if (res.set.home_network) {
+		blobmsg_add_u32(&status, "mcc", res.data.home_network.mcc);
+		blobmsg_add_u32(&status, "mnc", res.data.home_network.mnc);
+	}
+	if (res.set.home_network_3gpp_mnc)
+		blobmsg_add_u8(&status, "includes_pcs_digit",
+			       res.data.home_network_3gpp_mnc.includes_pcs_digit);
+	if (res.set.home_network && res.data.home_network.description)
+		blobmsg_add_string(&status, "description", res.data.home_network.description);
+	blobmsg_close_table(&status, c);
+}
+
+static enum qmi_cmd_result
+cmd_nas_get_home_network_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg, char *arg)
+{
+	qmi_set_nas_get_home_network_request(msg);
+	return QMI_CMD_REQUEST;
+}
+
+/* one UTF-8 character (BMP) */
+static char *
+nas_put_utf8(char *d, unsigned int c)
+{
+	if (c < 0x80) {
+		*d++ = c;
+	} else if (c < 0x800) {
+		*d++ = 0xc0 | (c >> 6);
+		*d++ = 0x80 | (c & 0x3f);
+	} else {
+		*d++ = 0xe0 | (c >> 12);
+		*d++ = 0x80 | ((c >> 6) & 0x3f);
+		*d++ = 0x80 | (c & 0x3f);
+	}
+	return d;
+}
+
+/* GSM 7 bit default alphabet (3GPP TS 23.038): the characters that are not
+ * ASCII at their own code */
+static uint16_t
+nas_gsm7_char(uint8_t c)
+{
+	static const uint16_t low[32] = {
+		0x40, 0xa3, 0x24, 0xa5, 0xe8, 0xe9, 0xf9, 0xec,
+		0xf2, 0xc7, 0x0a, 0xd8, 0xf8, 0x0d, 0xc5, 0xe5,
+		0x394, 0x5f, 0x3a6, 0x393, 0x39b, 0x3a9, 0x3a0, 0x3a8,
+		0x3a3, 0x398, 0x39e, 0xa0, 0xc6, 0xe6, 0xdf, 0xc9,
+	};
+	static const uint16_t high[] = {
+		0xc4, 0xd6, 0xd1, 0xdc, 0xa7, 0xbf,	/* 0x5b-0x60 */
+		0xe4, 0xf6, 0xf1, 0xfc, 0xe0,		/* 0x7b-0x7f */
+	};
+
+	if (c < 0x20)
+		return low[c];
+	if (c == 0x24)
+		return 0xa4;
+	if (c == 0x40)
+		return 0xa1;
+	if (c >= 0x5b && c <= 0x60)
+		return high[c - 0x5b];
+	if (c >= 0x7b)
+		return high[c - 0x7b + 6];
+	return c;
+}
+
+/* a network name of "get operator name" in UTF-8; left out unless its
+ * coding is GSM 7 bit (packed) or UCS-2 */
+static void
+nas_add_name(const char *name, uint8_t coding, uint8_t spare, const uint8_t *data, unsigned int len)
+{
+	/* escaped GSM characters: code after the escape, then the character */
+	static const char esc[] = "\x0a\x0c\x14^({)}/\\<[=~>]@|";
+	bool escape = false;
+	unsigned int i, n;
+	char *d;
+
+	if (coding != QMI_NAS_PLMN_ENCODING_SCHEME_GSM &&
+	    coding != QMI_NAS_PLMN_ENCODING_SCHEME_UCS2LE)
+		return;
+
+	d = blobmsg_alloc_string_buffer(&status, name, len * 4 + 1);
+	if (!d)
+		return;
+
+	if (coding == QMI_NAS_PLMN_ENCODING_SCHEME_UCS2LE) {
+		for (i = 0; i + 1 < len; i += 2) {
+			unsigned int c = data[i] | (data[i + 1] << 8);
+
+			if (c >= 0xd800 && c < 0xe000)
+				c = '?';
+			d = nas_put_utf8(d, c);
+		}
+		n = 0;
+	} else {
+		/* spare bits in the last octet: 0 (unknown) to 7 */
+		n = (len * 8 - (spare < 8 ? spare : 0)) / 7;
+	}
+
+	for (i = 0; i < n; i++) {
+		unsigned int bit = i * 7;
+		uint8_t c = data[bit / 8] >> (bit % 8);
+		const char *e;
+
+		if (bit % 8 > 1)
+			c |= data[bit / 8 + 1] << (8 - bit % 8);
+		c &= 0x7f;
+
+		if (escape) {
+			escape = false;
+			if (c == 0x65) {
+				d = nas_put_utf8(d, 0x20ac);
+				continue;
+			}
+			for (e = esc; *e; e += 2)
+				if ((uint8_t) *e == c)
+					break;
+			if (*e) {
+				*d++ = e[1];
+				continue;
+			}
+		} else if (c == 0x1b) {
+			escape = true;
+			continue;
+		}
+		d = nas_put_utf8(d, nas_gsm7_char(c));
+	}
+	*d = 0;
+	blobmsg_add_string_buffer(&status);
+}
+
+static void
+cmd_nas_get_operator_name_cb(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg)
+{
+	struct qmi_nas_get_operator_name_response res;
+	char *end;
+	void *c;
+
+	qmi_parse_nas_get_operator_name_response(msg, &res);
+
+	c = blobmsg_open_table(&status, NULL);
+	if (res.set.service_provider_name && res.data.service_provider_name.name) {
+		/* EF_SPN is padded with 0xff */
+		end = strchr(res.data.service_provider_name.name, 0xff);
+		if (end)
+			*end = 0;
+		blobmsg_add_string(&status, "spn", res.data.service_provider_name.name);
+	}
+	if (res.data.operator_string_name)
+		blobmsg_add_string(&status, "plmn_name", res.data.operator_string_name);
+	if (res.set.nitz_information) {
+		nas_add_name("long_name", res.data.nitz_information.name_encoding,
+			     res.data.nitz_information.long_name_spare_bits,
+			     res.data.nitz_information.long_name,
+			     res.data.nitz_information.long_name_n);
+		nas_add_name("short_name", res.data.nitz_information.name_encoding,
+			     res.data.nitz_information.short_name_spare_bits,
+			     res.data.nitz_information.short_name,
+			     res.data.nitz_information.short_name_n);
+	} else if (res.data.operator_plmn_name_n) {
+		nas_add_name("long_name", res.data.operator_plmn_name[0].name_encoding,
+			     res.data.operator_plmn_name[0].long_name_spare_bits,
+			     res.data.operator_plmn_name[0].long_name,
+			     res.data.operator_plmn_name[0].long_name_n);
+		nas_add_name("short_name", res.data.operator_plmn_name[0].name_encoding,
+			     res.data.operator_plmn_name[0].short_name_spare_bits,
+			     res.data.operator_plmn_name[0].short_name,
+			     res.data.operator_plmn_name[0].short_name_n);
+	}
+	blobmsg_close_table(&status, c);
+}
+
+static enum qmi_cmd_result
+cmd_nas_get_operator_name_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg, char *arg)
+{
+	qmi_set_nas_get_operator_name_request(msg);
+	return QMI_CMD_REQUEST;
+}
+
+/* 3GPP band number of a QMI active band class, 0 if not E-UTRA or NR */
+static unsigned int
+nas_band_number(unsigned int band_class)
+{
+	/* E-UTRA: band classes 120 to 168 */
+	static const uint8_t eutran[] = {
+		1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 17,	/* 120 */
+		33, 34, 35, 36, 37, 38, 39, 40, 18, 19, 20, 21, 24,	/* 135 */
+		25, 41, 42, 43, 23, 26, 32, 125, 126, 127, 28, 29,	/* 148 */
+		30, 66, 250, 46, 27, 31, 47, 48, 71,			/* 160 */
+	};
+	/* NR: band classes 250 to 301, 315, 316 */
+	static const uint16_t nr[] = {
+		1, 2, 3, 5, 7, 8, 20, 28, 38, 41, 50, 51, 66, 70, 71,	/* 250 */
+		74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85,		/* 265 */
+		257, 258, 259, 260, 261, 12, 25, 34, 39, 40, 65, 86,	/* 277 */
+		48, 14, 13, 18, 26, 30, 29, 53, 46, 91, 92, 93, 94,	/* 289 */
+	};
+
+	if (band_class >= 120 && band_class < 120 + ARRAY_SIZE(eutran))
+		return eutran[band_class - 120];
+	if (band_class >= 250 && band_class < 250 + ARRAY_SIZE(nr))
+		return nr[band_class - 250];
+	if (band_class == 315 || band_class == 316)
+		return band_class - 215;
+	return 0;
+}
+
+static void
+cmd_nas_get_rf_band_info_cb(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg)
+{
+	/* QmiNasDLBandwidth, in MHz */
+	static const char bandwidths[][4] = {
+		"1.4", "3", "5", "10", "15", "20",
+		"5", "10", "15", "20", "25", "30", "40", "50", "60", "80", "90",
+		"100", "200", "400", "0.2", "1.6", "5", "10", "70",
+	};
+	struct qmi_nas_get_rf_band_information_response res;
+	unsigned int i, j, n, band;
+	void *c, *a, *t;
+
+	qmi_parse_nas_get_rf_band_information_response(msg, &res);
+
+	c = blobmsg_open_table(&status, NULL);
+	a = blobmsg_open_array(&status, "bands");
+	n = res.data.extended_list_n ? res.data.extended_list_n : res.data.list_n;
+	for (i = 0; i < n; i++) {
+		int8_t radio;
+		uint16_t band_class;
+		uint32_t channel;
+
+		if (res.data.extended_list_n) {
+			radio = res.data.extended_list[i].radio_interface;
+			band_class = res.data.extended_list[i].active_band_class;
+			channel = res.data.extended_list[i].active_channel;
+		} else {
+			radio = res.data.list[i].radio_interface;
+			band_class = res.data.list[i].active_band_class;
+			channel = res.data.list[i].active_channel;
+		}
+
+		t = blobmsg_open_table(&status, NULL);
+		blobmsg_add_string(&status, "radio_interface", print_radio_interface(radio));
+		blobmsg_add_u32(&status, "band_class", band_class);
+		band = nas_band_number(band_class);
+		if (band)
+			blobmsg_add_u32(&status, "band", band);
+		blobmsg_add_u32(&status, "channel", channel);
+		for (j = 0; j < res.data.bandwidth_list_n; j++) {
+			uint32_t bw = res.data.bandwidth_list[j].bandwidth;
+
+			if (res.data.bandwidth_list[j].radio_interface != radio)
+				continue;
+			blobmsg_add_string(&status, "bandwidth",
+					   bw < ARRAY_SIZE(bandwidths) ? bandwidths[bw] : "unknown");
+			break;
+		}
+		blobmsg_close_table(&status, t);
+	}
+	blobmsg_close_array(&status, a);
+	blobmsg_close_table(&status, c);
+}
+
+static enum qmi_cmd_result
+cmd_nas_get_rf_band_info_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg, char *arg)
+{
+	qmi_set_nas_get_rf_band_information_request(msg);
 	return QMI_CMD_REQUEST;
 }
 
