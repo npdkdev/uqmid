@@ -29,11 +29,15 @@ class SessionBase(EnvTestCase):
     def setUp(self):
         super().setUp()
         self.dev = self.env.fake_device(fixtures=[DEFAULT_MODEM])
+        self.before_add()
         self.env.start_uqmid()
         self.log = self.env.listen("uqmid.*")
         rc, _ = self.env.ubus("uqmid", "add_modem", {"name": "modem0", "device": self.dev.path})
         self.assertEqual(rc, 0)
         self.wait_state("POWEROFF")
+
+    def before_add(self):
+        pass
 
     def call(self, method, args=None, rc=0):
         got, reply = self.env.ubus(MODEM, method, args)
@@ -228,6 +232,72 @@ class DualStack(SessionBase):
                  what="two new sessions")
         self.wait_state("LIVE")
         self.assertEqual(self.families(), [4, 6])
+
+
+SIM_EVENT = MODEM + ".sim"
+
+
+class SimReady(SessionBase):
+    def test_ready_event(self):
+        wait_for(lambda: self.log.events(SIM_EVENT), what="sim event")
+        name, data = self.log.events(SIM_EVENT)[-1]
+        self.assertEqual(data, {"name": "modem0", "state": "ready", "pin_retries": 3, "puk_retries": 10})
+
+
+class SimLocked(SessionBase):
+    """The SIM asks for a PIN; uqmid tries a configured PIN once."""
+
+    lock = {}
+
+    def before_add(self):
+        self.dev.cmd(cmd="sim_lock", pin="1234", puk="12345678", **self.lock)
+
+    def sim_events(self):
+        return [d["state"] for _, d in self.log.events(SIM_EVENT)]
+
+    def wait_sim(self, state):
+        wait_for(lambda: self.sim_events() and self.sim_events()[-1] == state,
+                 what="sim event %s (got %s)" % (state, self.sim_events()))
+
+    def test_waits_for_a_pin(self):
+        self.wait_sim("pin_required")
+        self.assertEqual(self.dev.cmd(cmd="sim")["pin_retries"], 3)
+        self.assertEqual(self.call("dump")["sim_state_name"], "FAIL_PIN_REQUIRED")
+
+    def test_configured_pin_unlocks(self):
+        self.wait_sim("pin_required")
+        self.call("configure", {"apn": "internet.example", "pin": "1234"})
+        self.wait_sim("ready")
+        self.assertEqual(self.dev.cmd(cmd="sim")["state"], "ready")
+        self.call("up")
+        self.wait_state("LIVE", timeout=20)
+
+    def test_wrong_pin_is_tried_once(self):
+        self.wait_sim("pin_required")
+        self.call("configure", {"pin": "0000"})
+        wait_for(lambda: self.dev.cmd(cmd="sim")["pin_retries"] == 2, what="one PIN try")
+        with self.assertRaises(AssertionError):
+            wait_for(lambda: self.dev.cmd(cmd="sim")["pin_retries"] < 2, timeout=2)
+        self.assertEqual(self.call("dump")["sim_state_name"], "FAIL_PIN_REQUIRED")
+        # the right PIN still works afterwards
+        self.call("configure", {"pin": "1234"})
+        self.wait_sim("ready")
+
+
+class SimBlocked(SimLocked):
+    lock = {"state": "puk_required"}
+
+    def test_waits_for_a_pin(self):
+        self.wait_sim("puk_required")
+
+    test_configured_pin_unlocks = None
+    test_wrong_pin_is_tried_once = None
+
+    def test_puk_sets_a_new_pin(self):
+        self.wait_sim("puk_required")
+        self.call("configure", {"pin": "4321", "puk": "12345678"})
+        self.wait_sim("ready")
+        self.assertEqual(self.dev.cmd(cmd="sim")["pin_retries"], 3)
 
 
 if __name__ == "__main__":

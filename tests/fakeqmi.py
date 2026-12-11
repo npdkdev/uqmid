@@ -36,6 +36,12 @@ per line, e.g. {"cmd": "vanish"}; every command gets one JSON line back.
   {"cmd": "modem"}                      -> {"opmode": n, "sessions": {...}}
   {"cmd": "drop_session"}               end every data session, as the network
                                         would, and send the indication
+  {"cmd": "sim_lock", "pin": "1234", "puk": "12345678", "state": "pin_required"}
+                                        the SIM asks for this PIN (3 tries,
+                                        then the PUK, 10 tries); card status,
+                                        verify PIN and unblock PIN then come
+                                        from this state, not from fixtures
+  {"cmd": "sim"}                        -> {"state", "pin_retries", "puk_retries"}
   {"cmd": "refuse_family", "family": 6} start network fails with CALL_FAILED
                                         for clients set to that family
                                         (null: refuse none)
@@ -96,6 +102,19 @@ WDS_SET_IP_FAMILY = 0x004d
 WDS_PACKET_CONNECTED = 2
 WDS_PACKET_DISCONNECTED = 1
 QMI_ERR_NOT_SUPPORTED = 0x005e
+QMI_ERR_INCORRECT_PIN = 0x000c
+QMI_ERR_PIN_BLOCKED = 0x0023
+SVC_UIM = 0x0b
+UIM_VERIFY_PIN = 0x0026
+UIM_UNBLOCK_PIN = 0x0027
+UIM_GET_CARD_STATUS = 0x002f
+# UIM PIN states and application states
+PIN_ENABLED_NOT_VERIFIED = 1
+PIN_ENABLED_VERIFIED = 2
+PIN_BLOCKED = 4
+APP_PIN_REQUIRED = 2
+APP_PUK_REQUIRED = 3
+APP_READY = 7
 
 # service, major, minor reported by CTL get version info by default
 DEFAULT_VERSIONS = [
@@ -223,6 +242,7 @@ class FakeDevice:
         self.sessions = {}   # packet data handle -> wds client
         self.next_handle = 0x10000001
         self.refused_family = None
+        self.sim = None      # set by sim_lock
         self.appear()
 
     # --- device node -----------------------------------------------------
@@ -424,6 +444,8 @@ class FakeDevice:
         if client not in self.cids.get(service, []):
             self.reply(service, client, tid, message, 1, QMI_ERR_INVALID_CLIENT_ID, [])
             return
+        if service == SVC_UIM and self.sim and self.builtin_sim(client, tid, message, tlvs):
+            return
         family = self.families.get(client, 4) if service == SVC_WDS else None
         fixture = self.fixtures.lookup(service, message, tlvs, family)
         if fixture is None:
@@ -482,6 +504,58 @@ class FakeDevice:
         elif service == SVC_WDS and message == WDS_GET_PACKET_SERVICE_STATUS:
             up = client in self.sessions.values()
             ok([[0x01, bytes([WDS_PACKET_CONNECTED if up else WDS_PACKET_DISCONNECTED]).hex()]])
+        else:
+            return False
+        return True
+
+    def card_status(self):
+        """UIM card status TLV 0x10 for the locked SIM: one card, one USIM."""
+        sim = self.sim
+        pin1, app_state = {
+            "pin_required": (PIN_ENABLED_NOT_VERIFIED, APP_PIN_REQUIRED),
+            "puk_required": (PIN_BLOCKED, APP_PUK_REQUIRED),
+            "ready": (PIN_ENABLED_VERIFIED, APP_READY),
+        }[sim["state"]]
+        app = struct.pack("<BBBBBB", 2, app_state, 2, 0, 0, 0)
+        aid = bytes.fromhex("a0000000871002ff86ff0389ffffffff")
+        app += bytes([len(aid)]) + aid
+        app += struct.pack("<BBBBBBB", 0, pin1, sim["pin_retries"], sim["puk_retries"], 2, 3, 10)
+        card = struct.pack("<BBBBBB", 1, 0, 3, 10, 0, 1) + app
+        return struct.pack("<HHHHB", 0, 0xffff, 0xffff, 0xffff, 1) + card
+
+    def builtin_sim(self, client, tid, message, tlvs):
+        sim = self.sim
+        req = {t: bytes.fromhex(v) for t, v in tlvs}
+        retries = lambda: [[0x10, bytes([sim["pin_retries"], sim["puk_retries"]]).hex()]]
+        answer = lambda err=0: self.reply(SVC_UIM, client, tid, message, 1 if err else 0, err, retries())
+
+        if message == UIM_GET_CARD_STATUS:
+            self.reply(SVC_UIM, client, tid, message, 0, 0, [[0x10, self.card_status().hex()]])
+        elif message == UIM_VERIFY_PIN:
+            info = req.get(0x02, b"\0\0")   # 0x01 is the session
+            pin = info[2:2 + info[1]].decode(errors="replace")
+            if sim["state"] == "puk_required":
+                answer(QMI_ERR_PIN_BLOCKED)
+            elif pin == sim["pin"]:
+                sim["state"] = "ready"
+                sim["pin_retries"] = 3
+                answer()
+            else:
+                sim["pin_retries"] -= 1
+                if sim["pin_retries"] == 0:
+                    sim["state"] = "puk_required"
+                answer(QMI_ERR_INCORRECT_PIN)
+        elif message == UIM_UNBLOCK_PIN:
+            info = req.get(0x02, b"\0\0\0")   # 0x01 is the session
+            puk = info[2:2 + info[1]].decode(errors="replace")
+            rest = info[2 + info[1]:]
+            new_pin = rest[1:1 + rest[0]].decode(errors="replace") if rest else ""
+            if puk == sim["puk"] and new_pin:
+                sim.update(state="ready", pin=new_pin, pin_retries=3, puk_retries=10)
+                answer()
+            else:
+                sim["puk_retries"] = max(sim["puk_retries"] - 1, 0)
+                answer(QMI_ERR_INCORRECT_PIN)
         else:
             return False
         return True
@@ -545,6 +619,13 @@ class FakeDevice:
                     "families": {str(c): f for c, f in self.families.items()}}
         elif cmd == "drop_session":
             self.end_sessions(end_reason=to_int(req.get("reason", 2)))
+        elif cmd == "sim_lock":
+            blocked = req.get("state") == "puk_required"
+            self.sim = {"state": "puk_required" if blocked else "pin_required",
+                        "pin": str(req.get("pin", "1234")), "puk": str(req.get("puk", "12345678")),
+                        "pin_retries": 0 if blocked else 3, "puk_retries": 10}
+        elif cmd == "sim":
+            return {k: v for k, v in (self.sim or {}).items() if k not in ("pin", "puk")}
         elif cmd == "refuse_family":
             self.refused_family = req.get("family")
         elif cmd == "cids":
