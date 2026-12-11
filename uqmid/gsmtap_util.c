@@ -83,7 +83,9 @@ static void tx_gsmtap(void *msg, size_t length)
 	if (!gsmtap_inst.valid)
 		return ;
 
-	write(gsmtap_inst.fd, msg, length);
+	/* GSMTAP is best effort debug output, a lost packet is not an error */
+	if (write(gsmtap_inst.fd, msg, length) < 0)
+		return;
 }
 
 void gsmtap_send(struct modem *modem, void *data, size_t length)
