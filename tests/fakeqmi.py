@@ -18,6 +18,15 @@ per line, e.g. {"cmd": "vanish"}; every command gets one JSON line back.
   {"cmd": "drop", "service": 1, "message": 33, "count": 1}
                                         drop the next <count> replies
   {"cmd": "delay", "ms": 200}           delay every reply
+  {"cmd": "garbage", "hex": "00ff", "count": 1}
+                                        write these bytes before the next
+                                        <count> replies
+  {"cmd": "split", "count": 1, "ms": 50}
+                                        write the next <count> replies in two
+                                        parts, <ms> apart
+  {"cmd": "fail_cid", "service": 2, "count": 1, "error": 5}
+                                        refuse the next <count> client id
+                                        allocations for a service
   {"cmd": "respond", <fixture entry>}   add or replace a reply
   {"cmd": "indicate", "service": 1, "message": 34, "tlvs": [[1, "00"]],
    "client": 255}                       send an indication
@@ -168,6 +177,11 @@ class FakeDevice:
         self.muted = False
         self.drops = {}
         self.delay = 0.0
+        self.garbage = b""
+        self.garbage_count = 0
+        self.split_count = 0
+        self.split_delay = 0.05
+        self.fail_cid = {}  # service -> [count, error]
         self.pending = []  # (due, bytes)
         self.cids = {}
         self.next_cid = {}
@@ -243,27 +257,34 @@ class FakeDevice:
         if self.master is None:
             return
         due = time.monotonic() + self.delay
+        if self.garbage_count > 0:
+            self.garbage_count -= 1
+            frame = self.garbage + frame
+        if self.split_count > 0:
+            self.split_count -= 1
+            half = len(frame) // 2
+            self.pending.append((due, frame[:half]))
+            self.pending.append((due + self.split_delay, frame[half:]))
+            return
         self.pending.append((due, frame))
 
     def flush_due(self):
         if self.master is None:
             return
+        # bytes go out in the order they were queued: a reply split in two
+        # parts must not let a later reply in between
         now = time.monotonic()
-        keep = []
-        for due, frame in self.pending:
-            if due <= now:
-                try:
-                    os.write(self.master, frame)
-                except OSError:
-                    pass
-            else:
-                keep.append((due, frame))
-        self.pending = keep
+        while self.pending and self.pending[0][0] <= now:
+            _, frame = self.pending.pop(0)
+            try:
+                os.write(self.master, frame)
+            except OSError:
+                pass
 
     def next_timeout(self):
         if not self.pending:
             return None
-        return max(0.0, min(d for d, _ in self.pending) - time.monotonic())
+        return max(0.0, self.pending[0][0] - time.monotonic())
 
     @staticmethod
     def build(service, client, sdu_flags, tid, message, payload, ctl):
@@ -322,6 +343,11 @@ class FakeDevice:
             self.reply(0, client, tid, message, 0, 0, [[0x01, body.hex()]], ctl=True)
         elif message == CTL_ALLOCATE_CID:
             svc = req.get(0x01, b"\x00")[0]
+            fail = self.fail_cid.get(svc)
+            if fail and fail[0] > 0:
+                fail[0] -= 1
+                self.reply(0, client, tid, message, 1, fail[1], [], ctl=True)
+                return
             cid = self.next_cid.get(svc, 1)
             self.next_cid[svc] = cid % 254 + 1
             self.cids.setdefault(svc, []).append(cid)
@@ -376,6 +402,15 @@ class FakeDevice:
             self.drops[key] = self.drops.get(key, 0) + to_int(req.get("count", 1))
         elif cmd == "delay":
             self.delay = to_int(req.get("ms", 0)) / 1000.0
+        elif cmd == "garbage":
+            self.garbage = bytes.fromhex(req.get("hex", "00"))
+            self.garbage_count = to_int(req.get("count", 1))
+        elif cmd == "split":
+            self.split_count = to_int(req.get("count", 1))
+            self.split_delay = to_int(req.get("ms", 50)) / 1000.0
+        elif cmd == "fail_cid":
+            self.fail_cid[to_int(req["service"])] = [to_int(req.get("count", 1)),
+                                                    to_int(req.get("error", 5))]
         elif cmd == "respond":
             entry = dict(req)
             entry.pop("cmd")
