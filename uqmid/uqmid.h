@@ -98,7 +98,7 @@ struct qmi_dev {
 	struct {
 		bool valid;
 		uint8_t profile_id;
-		uint8_t packet_handle;
+		uint32_t packet_handle;
 		uint8_t ip_family;
 	} wds;
 

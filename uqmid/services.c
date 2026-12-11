@@ -430,6 +430,7 @@ int uqmi_service_remove_indication(struct qmi_service *service, uint16_t qmi_ind
 			continue;
 
 		list_del(&indication->list);
+		talloc_free(indication);
 	}
 
 	return 0;
@@ -444,8 +445,7 @@ int uqmi_service_handle_indication(struct qmi_service *service, struct qmi_msg *
 	if (msg->qmux.service == QMI_SERVICE_CTL)
 		qmi_ind = msg->ctl.message;
 	else
-		qmi_ind = msg->svc.message;
-
+		qmi_ind = le16_to_cpu(msg->svc.message);
 
 	list_for_each_entry_safe(indication, tmp, &service->indications, list) {
 		if (qmi_ind != indication->qmi_ind)
