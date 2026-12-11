@@ -304,6 +304,7 @@ Merged part branches:
 | Branch | What | Tests | Stripped uqmid aarch64 / mipsel |
 |---|---|---|---|
 | `phase4-uim` | `uim_read_transparent` with `--uim-file-path` | 307 OK | 201013 / 200200 (+16 / +32) |
+| `phase4-tmd` | TMD (0x18) by hand: `tmd_get_devices`, `tmd_get_level` | 322 OK | 201013 / 200200 (no change at page size) |
 
 ## What phases 3 to 6 need
 
