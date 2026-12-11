@@ -912,6 +912,12 @@ static const char *sim_error(uint32_t state)
 	}
 }
 
+/* why the SIM keeps the modem waiting, NULL when it does not */
+const char *sim_fsm_error(struct modem *modem)
+{
+	return modem->sim.fi ? sim_error(modem->sim.fi->state) : NULL;
+}
+
 static void sim_fsm_state_chg_cb(struct osmo_fsm_inst *fi, uint32_t old_state)
 {
 	struct modem *modem = fi->priv;
@@ -924,7 +930,8 @@ static void sim_fsm_state_chg_cb(struct osmo_fsm_inst *fi, uint32_t old_state)
 		uqmid_ubus_sim_event(modem, state);
 	}
 
-	if (error) {
+	/* the reason only matters while the modem waits for the SIM */
+	if (error && modem->fi->state == MODEM_ST_WAIT_UIM) {
 		uqmid_modem_set_last_error(modem, error);
 		modem->sim.error_set = true;
 	} else if (fi->state == SIM_ST_READY && modem->sim.error_set) {

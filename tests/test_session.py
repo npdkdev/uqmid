@@ -309,6 +309,8 @@ class SimAbsent(SimLocked):
     """No usable card: uqmid powers the slot off and on once (as qmi.sh)."""
 
     card = {"state": "absent"}
+    reason = "No SIM"
+    sim_state_name = "NO_SIM_PRESENT"
 
     def before_add(self):
         self.dev.cmd(cmd="sim_card", **self.card)
@@ -323,10 +325,16 @@ class SimAbsent(SimLocked):
     def test_power_cycles_once(self):
         self.wait_sim("absent", timeout=POWER_CYCLE_S)
         self.assertEqual(self.cycles(), 1)
-        self.assertEqual(self.call("status")["last_error"], "No SIM")
-        self.assertEqual(self.call("dump")["sim_state_name"], "NO_SIM_PRESENT")
+        self.assertEqual(self.call("dump")["sim_state_name"], self.sim_state_name)
         with self.assertRaises(AssertionError):
             wait_for(lambda: self.cycles() > 1, timeout=2)
+        # up looks again, once, and the modem says why it waits
+        self.call("configure", {"apn": "internet.example"})
+        self.call("up")
+        wait_for(lambda: self.cycles() == 2, timeout=POWER_CYCLE_S, what="second power cycle")
+        wait_for(lambda: self.call("status")["last_error"] == self.reason, timeout=POWER_CYCLE_S,
+                 what="last_error %r" % self.reason)
+        self.assertEqual(self.call("status")["state"], "wait_uim")
 
     def test_up_checks_again(self):
         self.wait_sim("absent", timeout=POWER_CYCLE_S)
@@ -371,14 +379,15 @@ class SimError(SimAbsent):
     """A card in error that a power cycle does not fix."""
 
     card = {"state": "error"}
+    reason = "SIM error"
+    sim_state_name = "FAILED"
 
     test_up_checks_again = None
     test_card_inserted = None
 
-    def test_power_cycles_once(self):
-        self.wait_sim("error", timeout=POWER_CYCLE_S)
-        self.assertEqual(self.cycles(), 1)
-        self.assertEqual(self.call("status")["last_error"], "SIM error")
+    def wait_sim(self, state, timeout=5):
+        # this card is reported as error, not absent
+        super().wait_sim("error" if state == "absent" else state, timeout)
 
 
 class SimRemoved(SimAbsent):

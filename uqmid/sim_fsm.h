@@ -64,6 +64,7 @@ struct modem;
 struct osmo_fsm_inst;
 
 void sim_fsm_start(struct modem *modem);
+const char *sim_fsm_error(struct modem *modem);
 struct osmo_fsm_inst *sim_fsm_alloc(struct modem *modem);
 
 #endif /* __UQMID_SIM_FSM_H */

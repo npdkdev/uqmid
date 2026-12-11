@@ -510,9 +510,17 @@ static void modem_st_poweroff(struct osmo_fsm_inst *fi, uint32_t event, void *da
 static void modem_st_wait_uim_onenter(struct osmo_fsm_inst *fi, uint32_t old_state)
 {
 	struct modem *modem = fi->priv;
+	const char *error = sim_fsm_error(modem);
 
-	if (modem->sim.fi->state == SIM_ST_READY)
+	if (modem->sim.fi->state == SIM_ST_READY) {
 		osmo_fsm_inst_state_chg(fi, MODEM_ST_CONFIGURE_MODEM, 0, 0);
+		return;
+	}
+	/* say why we wait, see docs/ubus-api.md */
+	if (error) {
+		uqmid_modem_set_last_error(modem, error);
+		modem->sim.error_set = true;
+	}
 }
 
 static void modem_st_wait_uim(struct osmo_fsm_inst *fi, uint32_t event, void *data)
