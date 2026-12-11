@@ -135,7 +135,13 @@ static void uqmid_modem_version_cb(struct qmi_service *ctl_service, struct qmi_r
 	uint16_t major, minor;
 
 	struct qmi_ctl_get_version_info_response res = {};
-	qmi_parse_ctl_get_version_info_response(msg, &res);
+
+	if (!msg || qmi_parse_ctl_get_version_info_response(msg, &res)) {
+		modem_log(modem, LOGL_ERROR, "Failed to get the version info. %d/%s", req->ret,
+			  uqmid_error_str(req->ret));
+		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_FAILED, NULL);
+		return;
+	}
 
 	for (int i = 0; i < res.data.service_list_n; i++) {
 		service_id = res.data.service_list[i].service;
@@ -191,7 +197,7 @@ static void get_manuf_cb(struct qmi_service *service, struct qmi_request *req, s
 	int ret = 0;
 
 	struct qmi_dms_get_manufacturer_response res = {};
-	ret = qmi_parse_dms_get_manufacturer_response(msg, &res);
+	ret = msg ? qmi_parse_dms_get_manufacturer_response(msg, &res) : req->ret;
 
 	if (ret) {
 		/* FIXME: No manufacturer. Ignoring */
@@ -220,7 +226,7 @@ static void get_model_cb(struct qmi_service *service, struct qmi_request *req, s
 	int ret = 0;
 
 	struct qmi_dms_get_model_response res = {};
-	ret = qmi_parse_dms_get_model_response(msg, &res);
+	ret = msg ? qmi_parse_dms_get_model_response(msg, &res) : req->ret;
 
 	if (ret) {
 		/* FIXME: No model. Ignoring */
@@ -249,7 +255,7 @@ static void get_revision_cb(struct qmi_service *service, struct qmi_request *req
 	int ret = 0;
 
 	struct qmi_dms_get_revision_response res = {};
-	ret = qmi_parse_dms_get_revision_response(msg, &res);
+	ret = msg ? qmi_parse_dms_get_revision_response(msg, &res) : req->ret;
 
 	if (ret) {
 		/* FIXME: No revision. Ignoring */
@@ -278,7 +284,7 @@ static void get_ids_cb(struct qmi_service *service, struct qmi_request *req, str
 	int ret = 0;
 
 	struct qmi_dms_get_ids_response res = {};
-	ret = qmi_parse_dms_get_ids_response(msg, &res);
+	ret = msg ? qmi_parse_dms_get_ids_response(msg, &res) : req->ret;
 
 	if (ret) {
 		/* FIXME: No revision. Ignoring */
@@ -352,7 +358,7 @@ static void dms_get_operating_mode_cb(struct qmi_service *service, struct qmi_re
 
 	if (req->ret) {
 		modem_log(modem, LOGL_INFO, "Failed to get operating mode. Status %d/%s.", req->ret,
-			  qmi_get_error_str(req->ret));
+			  uqmid_error_str(req->ret));
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_FAILED, NULL);
 		return;
 	}
@@ -388,7 +394,7 @@ static void dms_set_operating_mode_cb(struct qmi_service *service, struct qmi_re
 	struct modem *modem = req->cb_data;
 	if (req->ret) {
 		modem_log(modem, LOGL_INFO, "Failed to set operating mode. Status %d/%s.", req->ret,
-			  qmi_get_error_str(req->ret));
+			  uqmid_error_str(req->ret));
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_FAILED, NULL);
 		return;
 	}
@@ -457,7 +463,7 @@ static void wds_modify_profile_cb(struct qmi_service *service, struct qmi_reques
 	int ret;
 	if (req->ret) {
 		modem_log(modem, LOGL_INFO, "Failed to modify profile list. Status %d/%s.", req->ret,
-			  qmi_get_error_str(req->ret));
+			  uqmid_error_str(req->ret));
 		/* FIXME: add extended profile error */
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_MODIFIED_PROFILE, (void *)err);
 		return;
@@ -482,7 +488,7 @@ static void wds_get_profile_list_cb(struct qmi_service *service, struct qmi_requ
 	int ret;
 	if (req->ret) {
 		modem_log(modem, LOGL_INFO, "Failed to get profile list. Status %d/%s.", req->ret,
-			  qmi_get_error_str(req->ret));
+			  uqmid_error_str(req->ret));
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_FAILED, NULL);
 		return;
 	}
@@ -569,7 +575,7 @@ static void wda_set_data_format_cb(struct qmi_service *service, struct qmi_reque
 
 	if (req->ret) {
 		modem_log(modem, LOGL_ERROR, "Failed to set data format. Status %d/%s.", req->ret,
-			  qmi_get_error_str(req->ret));
+			  uqmid_error_str(req->ret));
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_FAILED, NULL);
 		return;
 	}
@@ -699,13 +705,13 @@ static void subscribe_result_cb(struct qmi_service *service, struct qmi_request 
 	struct modem *modem = req->cb_data;
 	if (req->ret) {
 		modem_log(modem, LOGL_INFO, "Service %d: Subscribe check failed with %d/%s", service->service, req->ret,
-			  qmi_get_error_str(req->ret));
+			  uqmid_error_str(req->ret));
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_SUBSCRIBE_FAILED,
-				       (void *)(long)le32_to_cpu(msg->svc.message));
+				       (void *)(long)le16_to_cpu(req->msg->svc.message));
 		return;
 	}
 
-	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_SUBSCRIBED, (void *)(long)le32_to_cpu(msg->svc.message));
+	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_SUBSCRIBED, (void *)(long)le16_to_cpu(req->msg->svc.message));
 }
 
 static void get_serving_system_cb(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg)
@@ -715,7 +721,7 @@ static void get_serving_system_cb(struct qmi_service *service, struct qmi_reques
 
 	if (req->ret) {
 		modem_log(modem, LOGL_INFO, "Failed to get system info. Status %d/%s", req->ret,
-			  qmi_get_error_str(req->ret));
+			  uqmid_error_str(req->ret));
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_FAILED, (void *)(long)1);
 		return;
 	}
@@ -755,7 +761,7 @@ static void nas_force_search_cb(struct qmi_service *service, struct qmi_request 
 	struct modem *modem = req->cb_data;
 	if (req->ret) {
 		modem_log(modem, LOGL_INFO, "Failed to force a network search. Status %d/%s", req->ret,
-			  qmi_get_error_str(req->ret));
+			  uqmid_error_str(req->ret));
 		/* FIXME: charge timer */
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_FAILED, NULL);
 		return;
@@ -808,9 +814,15 @@ static void wds_start_network_cb(struct qmi_service *service, struct qmi_request
 	long err = 1;
 	int ret;
 
+	if (!msg) {
+		modem_log(modem, LOGL_INFO, "Failed to start network. %d/%s", req->ret, uqmid_error_str(req->ret));
+		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_FAILED, (void *)(long)req->ret);
+		return;
+	}
+
 	ret = qmi_parse_wds_start_network_response(msg, &res);
 	if (ret) {
-		modem_log(modem, LOGL_INFO, "Failed to get operating mode. Failed to parse message");
+		modem_log(modem, LOGL_INFO, "Failed to start network. Failed to parse message");
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_FAILED, NULL);
 		return;
 	}
@@ -821,7 +833,7 @@ static void wds_start_network_cb(struct qmi_service *service, struct qmi_request
 		modem_log(modem, LOGL_INFO, "Start network return NO_EFFECT. Trying to continue");
 	} else if (ret) {
 		modem_log(modem, LOGL_INFO, "Failed start network. QMI Status %d/%s.", req->ret,
-			  qmi_get_error_str(req->ret));
+			  uqmid_error_str(req->ret));
 		if (res.set.call_end_reason)
 			modem_log(modem, LOGL_INFO, "Call End Reason %x", res.data.call_end_reason);
 
@@ -849,7 +861,7 @@ wds_stop_network_cb(struct qmi_service *service, struct qmi_request *req, struct
 	struct modem *modem = req->cb_data;
 	int ret;
 
-	ret = qmi_parse_wds_stop_network_response(msg);
+	ret = msg ? qmi_parse_wds_stop_network_response(msg) : req->ret;
 	if (ret) {
 		modem_log(modem, LOGL_INFO, "Failed to stop network.");
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_FAILED, NULL);
@@ -925,7 +937,7 @@ static void wds_get_current_settings_cb(struct qmi_service *service, struct qmi_
 	struct qmi_wds_get_current_settings_response res = {};
 	int ret;
 
-	ret = qmi_parse_wds_get_current_settings_response(msg, &res);
+	ret = msg ? qmi_parse_wds_get_current_settings_response(msg, &res) : req->ret;
 	if (ret) {
 		modem_log(modem, LOGL_INFO, "Failed to get current settings. Failed to parse message");
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_FAILED, NULL);

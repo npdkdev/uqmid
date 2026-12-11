@@ -12,6 +12,7 @@
 #include "logging.h"
 #include "modem.h"
 #include "services.h"
+#include "utils.h"
 #include "uqmid.h"
 
 #include "gsmtap_util.h"
@@ -33,16 +34,49 @@ static void dump_packet(const char *prefix, void *ptr, int len)
 }
 #endif
 
+const char *uqmid_error_str(int ret)
+{
+	switch (ret) {
+	case QMI_ERROR_TIMEOUT:
+		return "Request timed out";
+	case QMI_ERROR_DEVICE_GONE:
+		return "Modem not available";
+	default:
+		return qmi_get_error_str(ret);
+	}
+}
+
+/* find the main client of a service (the one uqmid's state machines use) */
 struct qmi_service *
 uqmi_service_find(struct qmi_dev *qmi, int service_id)
 {
 	struct qmi_service *service;
 	list_for_each_entry(service, &qmi->services, list) {
-		if (service->service == service_id)
+		if (service->service == service_id && !service->extra)
 			return service;
 	}
 
 	return NULL;
+}
+
+static int uqmi_service_destructor(struct qmi_service *service)
+{
+	struct qmi_service *ctrl = service->qmi->ctrl;
+	struct qmi_request *req;
+
+	/* a client id request for this service may still be pending on CTL */
+	if (ctrl && ctrl != service) {
+		list_for_each_entry(req, &ctrl->reqs, list) {
+			if (req->cb_data == service)
+				req->cb_data = NULL;
+		}
+	}
+
+	if (service->qmi->ctrl == service)
+		service->qmi->ctrl = NULL;
+
+	/* the requests are talloc children of the service and go with it */
+	return 0;
 }
 
 struct qmi_service *
@@ -57,7 +91,17 @@ uqmi_service_create(struct qmi_dev *qmi, int service_id)
 	list_add(&service->list, &qmi->services);
 	INIT_LIST_HEAD(&service->indications);
 	INIT_LIST_HEAD(&service->reqs);
+	talloc_set_destructor(service, uqmi_service_destructor);
 
+	return service;
+}
+
+struct qmi_service *
+uqmi_service_create_extra(struct qmi_dev *qmi, int service_id)
+{
+	struct qmi_service *service = uqmi_service_create(qmi, service_id);
+
+	service->extra = true;
 	return service;
 }
 
@@ -85,7 +129,7 @@ uqmi_service_get_next_tid(struct qmi_service *service)
 	return service->tid;
 }
 
-static int
+static void
 _service_send_request(struct qmi_service *service, struct qmi_request *req)
 {
 	struct qmi_msg *msg = req->msg;
@@ -95,16 +139,13 @@ _service_send_request(struct qmi_service *service, struct qmi_request *req)
 	if (req->service->service == QMI_SERVICE_CTL) {
 		msg->ctl.transaction = tid;
 	} else {
-		/* FIXME: check if service state is ready for this */
+		/* only called once the service has a client id */
 		msg->svc.transaction = cpu_to_le16(tid);
 		msg->qmux.client = service->client_id;
 	}
 
-	req->ret = -1;
 	req->tid = tid;
 	req->pending = true;
-
-	/* FIXME: fix mbim support */
 
 	if (service->service == QMI_SERVICE_CTL)
 		modem_log(service->qmi->modem, LOGL_DEBUG, "Transmit message to srv %d msg %04x flag: %02x tid: %02x",
@@ -116,12 +157,10 @@ _service_send_request(struct qmi_service *service, struct qmi_request *req)
 	dump_packet("Send packet", msg, len);
 	gsmtap_send(service->qmi->modem, msg, len);
 	ustream_write(&service->qmi->sf.stream, (void *) msg, len, false);
-
-	return 0;
 }
 
-/* send out all pending request */
-static int
+/* send out all queued requests */
+static void
 uqmi_service_send_request(struct qmi_service *service)
 {
 	struct qmi_request *req;
@@ -129,8 +168,79 @@ uqmi_service_send_request(struct qmi_service *service)
 		if (!req->pending && !req->complete)
 			_service_send_request(service, req);
 	}
+}
 
+static int uqmi_request_destructor(struct qmi_request *req)
+{
+	uloop_timeout_cancel(&req->timer);
+	if (req->queued) {
+		list_del(&req->list);
+		req->queued = false;
+	}
 	return 0;
+}
+
+void
+uqmi_request_complete(struct qmi_request *req, struct qmi_msg *msg, int ret)
+{
+	struct qmi_service *service = req->service;
+
+	if (req->complete)
+		return;
+
+	req->complete = true;
+	req->pending = false;
+	uloop_timeout_cancel(&req->timer);
+	if (req->queued) {
+		list_del(&req->list);
+		req->queued = false;
+	}
+
+	req->ret = ret;
+	if (req->cb && (msg || !req->no_error_cb))
+		req->cb(service, req, msg);
+
+	talloc_free(req);
+}
+
+/* fail every queued request of a service, e.g. when it got no client id */
+static void
+uqmi_service_fail_requests(struct qmi_service *service, int ret)
+{
+	struct qmi_request *req, *tmp;
+
+	list_for_each_entry_safe(req, tmp, &service->reqs, list)
+		uqmi_request_complete(req, NULL, ret);
+}
+
+static void
+uqmi_request_timeout_cb(struct uloop_timeout *timer)
+{
+	struct qmi_request *req = container_of(timer, struct qmi_request, timer);
+	struct qmi_service *service = req->service;
+	struct qmi_dev *qmi = service->qmi;
+	bool waiting_cid = !req->pending;
+
+	service_log(service, LOGL_ERROR, "Request %s timed out",
+		    waiting_cid ? "waiting for a client id" : "");
+	uqmi_request_complete(req, NULL, QMI_ERROR_TIMEOUT);
+
+	/* a request that never got sent says nothing about the modem: the
+	 * client id request on CTL times out and counts there */
+	if (waiting_cid)
+		return;
+
+	service->timeouts++;
+	if (service->timeouts >= UQMID_MAX_TIMEOUTS && qmi->timeout_cb) {
+		service->timeouts = 0;
+		qmi->timeout_cb(qmi, service, qmi->timeout_cb_data);
+	}
+}
+
+void
+uqmi_service_got_answer(struct qmi_service *service)
+{
+	service->timeouts = 0;
 }
 
 void
@@ -143,21 +253,25 @@ uqmi_service_get_client_id_cb(struct qmi_service *service, uint16_t client_id)
 	uqmi_service_send_request(service);
 }
 
+void
+uqmi_service_get_client_id_failed(struct qmi_service *service, int ret)
+{
+	service_log(service, LOGL_ERROR, "Couldn't get a client id: %s", uqmid_error_str(ret));
+	service->state = SERVICE_IDLE;
+	uqmi_service_fail_requests(service, ret);
+}
+
 /* get a client id via ctrl service */
 static int
 uqmi_service_get_client_id(struct qmi_service *service)
 {
-	if (service->service == QMI_SERVICE_CTL) {
-		fprintf(stderr, "Foo!!!");
+	if (service->service == QMI_SERVICE_CTL)
 		return -EINVAL;
-	}
 
 	service_log(service, LOGL_INFO, "Request client id");
 
 	service->state = SERVICE_WAIT_CID;
-	uqmi_ctrl_request_clientid(service);
-
-	return 0;
+	return uqmi_ctrl_request_clientid(service);
 }
 
 int
@@ -165,18 +279,23 @@ uqmi_service_send_simple(struct qmi_service *service,
 			 int(*encoder)(struct qmi_msg *msg),
 			 request_cb cb, void *cb_data)
 {
-	struct qmi_request *req = talloc_zero(service, struct qmi_request);
-	struct qmi_msg *msg = talloc_zero_size(req, 1024);
+	struct qmi_request *req;
+	struct qmi_msg *msg;
+	int ret;
 
+	if (!service)
+		return -EINVAL;
+
+	req = talloc_zero(service, struct qmi_request);
+	msg = talloc_zero_size(req, 1024);
 	req->msg = msg;
 	req->cb = cb;
 	req->cb_data = cb_data;
 
-	int ret = encoder(msg);
+	ret = encoder(msg);
 	if (ret) {
-		cb(service, req, NULL);
-		talloc_free(req);
 		modem_log(service->qmi->modem, LOGL_ERROR, "Failed to encode in send_simple");
+		talloc_free(req);
 		return -1;
 	}
 
@@ -186,39 +305,45 @@ uqmi_service_send_simple(struct qmi_service *service,
 int
 uqmi_service_send_msg(struct qmi_service *service, struct qmi_request *req)
 {
-	req->pending = false;
-	req->complete = false;
-	req->service = service;
-
-	list_add(&req->list, &service->reqs);
-	if (service->state == SERVICE_IDLE)
-		return uqmi_service_get_client_id(service);
-	else
-		return uqmi_service_send_request(service);
-}
-
-int
-uqmi_service_send_msg2(struct qmi_dev *qmi, struct qmi_request *req, int service_id)
-{
-	struct qmi_service *service = uqmi_service_find_or_init(qmi, service_id);
-
-	if (!service) {
-		/* FIXME: error_log("Couldn't find/create service for id %d", service_id) */
-		return -EINVAL;
+	if (!service || service->qmi->state != QMI_RUNNING) {
+		/* nothing can be sent: end it like a request without answer */
+		if (service)
+			req->service = service;
+		if (req->cb && !req->no_error_cb)
+			req->cb(service, req, NULL);
+		talloc_free(req);
+		return -ENODEV;
 	}
 
 	req->pending = false;
 	req->complete = false;
 	req->service = service;
+	req->ret = -1;
 
-	list_add(&req->list, &service->reqs);
-	if (service->state == SERVICE_IDLE)
+	talloc_set_destructor(req, uqmi_request_destructor);
+	list_add_tail(&req->list, &service->reqs);
+	req->queued = true;
+	req->timer.cb = uqmi_request_timeout_cb;
+	uloop_timeout_set(&req->timer, req->timeout_ms ? req->timeout_ms : UQMID_REQ_TIMEOUT_MS);
+
+	switch (service->state) {
+	case SERVICE_IDLE:
 		return uqmi_service_get_client_id(service);
-	else
-		return uqmi_service_send_request(service);
+	case SERVICE_WAIT_CID:
+		return 0;
+	default:
+		uqmi_service_send_request(service);
+		return 0;
+	}
 }
 
-/* called when the call id returns */
+int
+uqmi_service_send_msg2(struct qmi_dev *qmi, struct qmi_request *req, int service_id)
+{
+	return uqmi_service_send_msg(uqmi_service_find_or_init(qmi, service_id), req);
+}
+
+/* called when the client id has been released */
 void uqmi_service_close_cb(struct qmi_service *service)
 {
 	struct qmi_dev *qmi = service->qmi;
@@ -236,13 +361,14 @@ void uqmi_service_close(struct qmi_service *service)
 
 	service_log(service, LOGL_INFO, "Closing service %d (cid %d)", service->service, service->client_id);
 
-	/* FIXME: SERVICE_WAIT_CID might/will leak a CID */
+	/* Without a client id there is nothing to release. A client id request
+	 * still on its way is answered later; the CTL callback then sees that the
+	 * service is gone and releases the new client id (see ctrl.c). */
 	if (service->state != SERVICE_READY) {
 		uqmi_service_close_cb(service);
 		return;
 	}
 
-	/* Control service is special */
 	uqmi_ctrl_release_clientid(service);
 }
 

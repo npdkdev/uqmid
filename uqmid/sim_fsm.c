@@ -117,7 +117,7 @@ static void uim_get_slot_status_cb(struct qmi_service *service, struct qmi_reque
 
 	if (req->ret) {
 		modem_log(modem, LOGL_INFO, "Failed to get slot status. Returned %d/%s. Trying next card status",
-			  req->ret, qmi_get_error_str(req->ret));
+			  req->ret, uqmid_error_str(req->ret));
 		osmo_fsm_inst_dispatch(modem->sim.fi, SIM_EV_RX_UIM_GET_SLOT_FAILED, NULL);
 		return;
 	}
@@ -178,7 +178,7 @@ static void uim_get_card_status_cb(struct qmi_service *service, struct qmi_reque
 	bool found_card_state = false;
 
 	if (req->ret) {
-		modem_log(modem, LOGL_INFO, "Failed to get card status %d/%s.", req->ret, qmi_get_error_str(req->ret));
+		modem_log(modem, LOGL_INFO, "Failed to get card status %d/%s.", req->ret, uqmid_error_str(req->ret));
 		osmo_fsm_inst_dispatch(modem->sim.fi, SIM_EV_RX_UIM_FAILED, NULL);
 		return;
 	}
@@ -242,7 +242,7 @@ static void uim_read_imsi_cb(struct qmi_service *service, struct qmi_request *re
 
 	if (req->ret) {
 		modem_log(modem, LOGL_INFO, "Failed to read imsi. Qmi Ret %d/%s.", req->ret,
-			  qmi_get_error_str(req->ret));
+			  uqmid_error_str(req->ret));
 		osmo_fsm_inst_dispatch(modem->sim.fi, SIM_EV_RX_UIM_GET_IMSI_FAILED, NULL);
 		return;
 	}
@@ -357,11 +357,11 @@ static void uim_verify_pin_cb(struct qmi_service *service, struct qmi_request *r
 	int ret = 0;
 
 	struct qmi_uim_verify_pin_response res = {};
-	ret = qmi_parse_uim_verify_pin_response(msg, &res);
+	ret = msg ? qmi_parse_uim_verify_pin_response(msg, &res) : -1;
 
 	if (req->ret) {
 		modem_log(modem, LOGL_INFO, "Failed to verify PIN. Qmi Ret %d/%s.", req->ret,
-			  qmi_get_error_str(req->ret));
+			  uqmid_error_str(req->ret));
 		if (!ret && res.set.retries_remaining) {
 			modem->sim.pin_retries = res.data.retries_remaining.verify_retries_left;
 			modem->sim.puk_retries = res.data.retries_remaining.unblock_retries_left;
@@ -436,11 +436,11 @@ static void uim_unblock_pin_cb(struct qmi_service *service, struct qmi_request *
 	int ret = 0;
 
 	struct qmi_uim_unblock_pin_response res = {};
-	ret = qmi_parse_uim_unblock_pin_response(msg, &res);
+	ret = msg ? qmi_parse_uim_unblock_pin_response(msg, &res) : -1;
 
 	if (req->ret) {
 		modem_log(modem, LOGL_INFO, "Failed to unblock PIN by PUK. Qmi Ret %d/%s.", req->ret,
-			  qmi_get_error_str(req->ret));
+			  uqmid_error_str(req->ret));
 		if (!ret && res.set.retries_remaining) {
 			modem->sim.pin_retries = res.data.retries_remaining.verify_retries_left;
 			modem->sim.puk_retries = res.data.retries_remaining.unblock_retries_left;

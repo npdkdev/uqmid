@@ -89,6 +89,15 @@ modem_error_cb(struct qmi_dev *dev, void *data)
 	talloc_free(modem);
 }
 
+static void
+modem_timeout_cb(struct qmi_dev *dev, struct qmi_service *service, void *data)
+{
+	struct modem *modem = data;
+
+	modem_log(modem, LOGL_ERROR, "Service %d: %u requests in a row timed out", service->service,
+		  service->timeouts);
+}
+
 /**
  *
  * @param name an unique name also used by ubus
@@ -117,6 +126,8 @@ uqmid_modem_add(const char *name, const char *device, bool qmi_over_mbim)
 
 	modem->qmi->error_cb = modem_error_cb;
 	modem->qmi->error_cb_data = modem;
+	modem->qmi->timeout_cb = modem_timeout_cb;
+	modem->qmi->timeout_cb_data = modem;
 	modem->sim.use_uim = true;
 	modem->wwan.skip_configuration = uqmid_test_mode;
 
@@ -185,16 +196,16 @@ wds_get_packet_status_cb(struct qmi_service *service, struct qmi_request *req, s
 	int ret = 0;
 	struct qmi_wds_get_packet_service_status_response res = {};
 
-	if (req->ret) {
-		modem_log(modem, LOGL_INFO, "Failed to get operating mode. Status %d/%s.", req->ret, qmi_get_error_str(req->ret));
-		/* FIXME: send ubus failed */
+	/* networkstatus has no reply: the result is only logged */
+	if (req->ret || !msg) {
+		modem_log(modem, LOGL_INFO, "Failed to get packet service status. Status %d/%s.", req->ret,
+			  uqmid_error_str(req->ret));
 		return;
 	}
 
 	ret = qmi_parse_wds_get_packet_service_status_response(msg, &res);
 	if (ret) {
 		modem_log(modem, LOGL_INFO, "Failed to get packet service status. Failed to parse message");
-		/* FIXME: send ubus failed */
 		return;
 	}
 
@@ -204,8 +215,6 @@ wds_get_packet_status_cb(struct qmi_service *service, struct qmi_request *req, s
 
 	modem_log(modem, LOGL_INFO, "Conn Status is %d", res.data.connection_status);
 
-	/* Fix send back */
-	return;
 }
 
 struct modem_opmode_data {
@@ -217,28 +226,27 @@ struct modem_opmode_data {
 static void
 modem_get_opmode_cb(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg)
 {
-	struct modem_opmode_data *data= req->cb_data;
-	struct modem *modem = data->modem;
+	struct modem_opmode_data *data = req->cb_data;
+	struct modem *modem;
 	int ret = 0;
 	struct qmi_dms_get_operating_mode_response res = {};
 
-	if (!data) {
+	if (!data)
 		return;
-	}
 
-	if (req->ret) {
-		modem_log(modem, LOGL_INFO, "Failed to get operating mode. Status %d/%s.", req->ret, qmi_get_error_str(req->ret));
+	modem = data->modem;
+	/* the ubus request waits for this callback: always answer it */
+	if (req->ret || !msg) {
+		modem_log(modem, LOGL_INFO, "Failed to get operating mode. Status %d/%s.", req->ret, uqmid_error_str(req->ret));
+		data->cb(data->cb_data, req->ret ? req->ret : QMI_ERROR_NO_DATA, 0);
 		goto out;
 	}
 
 	ret = qmi_parse_dms_get_operating_mode_response(msg, &res);
-	if (ret) {
+	if (ret || !res.set.mode) {
 		modem_log(modem, LOGL_INFO, "Failed to get operating mode. Failed to parse message");
+		data->cb(data->cb_data, ret ? ret : QMI_ERROR_NO_DATA, 0);
 		goto out;
-	}
-
-	if (!res.set.mode) {
-		modem_log(modem, LOGL_INFO, "Failed to get operating mode. Failed to parse message");
 	}
 
 	modem_log(modem, LOGL_INFO, "Opmode is %d", res.data.mode);
