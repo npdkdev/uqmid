@@ -133,3 +133,44 @@ With the modem added and idle. Compare each answer with what upstream
    and check that a second, separate `uim_send_apdu` on that channel is
    refused (the channel closed with its client, as after a uqmi call).
    Modems without these messages answer `Not supported`; note which.
+
+## Phase 2: `wds`
+
+Run with the modem added. Steps 1 to 3 only read; note every reply. Do the
+profile changes (5 to 7) only on a spare profile index and with the
+interface down, and put the profile back as step 2 showed it.
+
+1. **Data status**: `ubus call uqmid.modem.<name> wds_get_packet_service_status`
+   says `disconnected` with the interface down and `connected` after
+   `ifup`.
+2. **Profiles**: `wds_get_profile_list '{"value": "3gpp"}'`, then
+   `wds_get_profile_settings '{"value": "3gpp,<index>"}'` for each index,
+   and `wds_get_default_profile '{"value": "3gpp"}'`. The same as
+   `uqmi -s --get-profile-list 3gpp` (and the others) printed before. Note
+   any field that is missing; a profile without an APN now leaves `apn`
+   out instead of crashing.
+3. **Current settings**: with the interface up,
+   `wds_get_current_settings`. The IPv4 address, gateway, DNS and MTU match
+   `ubus call network.interface.<iface> status`. Note whether the modem
+   sends `domain-names` (the reply is then not valid JSON, as in uqmi).
+4. **Reset**: skip `wds_reset` on a live router; it drops the WDS state of
+   every client. Try it only with the interface down, then `ifup`.
+5. **Create and delete**: `wds_create_profile '{"value": "3gpp", "apn":
+   "test.example", "pdp_type": "ipv4v6"}'` gives `created-profile`; get its
+   settings; `wds_delete_profile '{"value": "3gpp,<created>"}'` and list
+   again.
+6. **Modify**: on the created profile (before deleting it),
+   `wds_modify_profile '{"value": "3gpp,<n>", "auth_type": "chap",
+   "username": "u", "password": "p", "no_roaming": "true"}'` and get its
+   settings: the fields changed.
+7. **IP family**: with the interface down, `wds_set_ip_family '{"value":
+   "ipv6"}'`, then `wds_get_current_settings`; then `ifup` and check that
+   the session still comes up with the configured PDP type. The get
+   answers for IPv4: the family was set on a client of that call only.
+8. **Bind mux**: only on a modem with QMAP and uqmid set up for it: note
+   whether `wds_bind_mux '{"value": "1", "endpoint_type": "hsusb",
+   "endpoint_iface": "4"}'` is accepted (interface number from
+   `/sys/class/net/<wwan>/device/bInterfaceNumber`).
+9. **Refused**: `ubus call uqmid.modem.<name> uqmi '{"args":
+   ["--start-network", "--apn", "x"]}'` answers `ok` false with the
+   refusal and the session is not touched.

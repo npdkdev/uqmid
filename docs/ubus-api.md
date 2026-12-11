@@ -852,7 +852,73 @@ and sends nothing.
 
 ### Service `wds`
 
-(phase 2, branch phase2-wds)
+The WDS methods run on uqmid's main WDS client. `--start-network`,
+`--stop-network` and `--set-autoconnect` are refused (see "Refused uqmi
+commands"); so is a command line that holds one of them anywhere. The
+parameter options `--apn`, `--auth-type`, `--username`, `--password`,
+`--pdp-type` and `--no-roaming` fill the requests of `wds_create_profile`
+and `wds_modify_profile`; `--ip-family`, `--profile` and `--autoconnect`
+only fed `--start-network`, so they are accepted and change nothing.
+`--endpoint-type` and `--endpoint-iface` fill `wds_bind_mux`. All of them
+go back to uqmi's start values before each call.
+
+A profile identifier is `<type>,<index>` with type `3gpp` or `3gpp2`
+(any case) and the index as C's `strtoul` reads it (`0x10` is 16, an empty
+index is 0, more than 255 is cut to its low byte). Anything else gives
+`INVALID_ARGUMENT`, `{"error": "Invalid argument"}` (uqmi writes
+`Invalid argument` on stderr, so the `uqmi` method has it in `stderr`, with
+no output entry).
+
+```
+ubus call uqmid.modem.wwan wds_get_profile_settings '{"value": "3gpp,1"}'
+{
+	"apn": "internet.example",
+	"pdp-type": "ipv4v6",
+	"username": "user",
+	"password": "secret",
+	"auth": "both",
+	"no-roaming": true,
+	"apn-disabled": false
+}
+
+ubus call uqmid.modem.wwan wds_get_default_profile '{"value": "3gpp"}'
+{ "default-profile": 2 }
+
+ubus call uqmid.modem.wwan wds_create_profile '{"value": "3gpp", "apn": "internet.example"}'
+{ "created-profile": 3 }
+```
+
+Kept as uqmi has them:
+
+- `wds_get_current_settings` prints `domain-names` as a table of unnamed
+  strings, `{"example.org","example.test"}`, which is not valid JSON once
+  the modem sends any domain name (it is `{}` otherwise). The reply carries
+  the same blob, so `ubus call` and the `uqmi` method give the same text as
+  uqmi. Fixing it changes the output, so it is left for after phase 2.
+- `wds_set_lte_attach_pdn` refuses every list: uqmi's parser wants a `,`
+  after each number, the last one too, and then reads one more. Any value
+  gives `{"error": "Invalid argument"}` (more than 8 numbers:
+  `{"error": "Only 8 attach PDN supported"}`) and nothing is sent.
+- `wds_bind_mux` and `--endpoint-iface` read their number with `strtoul`
+  in base 10 (`x` is 0).
+
+Fixed (upstream uqmi crashes, so these are tested without a golden
+compare):
+
+- a profile identifier without a type (`,1`): uqmi calls `strcasecmp` on
+  NULL. uqmid refuses it like any invalid identifier,
+  `{"error": "Invalid argument"}`.
+- a "get profile settings" answer without the APN, user name or password
+  TLV: uqmi adds a NULL string. uqmid leaves the field out, as uqmi already
+  does for a missing PDP type or authentication.
+
+`wds_set_ip_family`, `wds_bind_mux` and `wds_reset` change the client they
+are sent on, so a run with one of them uses a WDS client of its own (see
+Conventions, "Client state"): `uqmi --set-ip-family ipv6
+--get-current-settings` answers for IPv6, and the next
+`wds_get_current_settings` for IPv4 again, as with uqmi. The other WDS
+commands change the modem (profiles, default profile, LTE attach list),
+not the client.
 
 ### Service `wms`
 
