@@ -60,6 +60,25 @@ static const bool cmd_request[__UQMI_COMMAND_LAST] = {
 };
 #undef __uqmi_command
 
+/* the help of the phase 4 services, once their branch is merged: a
+ * service is built when its data file exists (QMI_HAVE_<SVC>) and its
+ * commands-<svc>.h, included from commands.h, defines <svc>_helptext */
+#if defined(QMI_HAVE_LOC) && defined(loc_helptext)
+#define uqmi_loc_help loc_helptext
+#else
+#define uqmi_loc_help ""
+#endif
+#if defined(QMI_HAVE_SAR) && defined(sar_helptext)
+#define uqmi_sar_help sar_helptext
+#else
+#define uqmi_sar_help ""
+#endif
+#if defined(QMI_HAVE_TMD) && defined(tmd_helptext)
+#define uqmi_tmd_help tmd_helptext
+#else
+#define uqmi_tmd_help ""
+#endif
+
 static int usage(const char *progname)
 {
 	fprintf(stderr, "Usage: %s <options|actions>\n"
@@ -86,6 +105,9 @@ static int usage(const char *progname)
 		nas_helptext
 		wms_helptext
 		wda_helptext
+		uqmi_loc_help
+		uqmi_sar_help
+		uqmi_tmd_help
 		"\n", progname);
 	return 1;
 }
