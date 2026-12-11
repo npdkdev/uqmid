@@ -35,7 +35,12 @@ this file says otherwise).
 2. Shared lines: these files are edited by several parts, one line per
    item, and nothing else in them. The main thread resolves the conflicts
    by keeping both sides.
-   - `CMakeLists.txt`: the list of services (`foreach(service ...)`);
+   - `CMakeLists.txt`: nothing for LOC, SAR and TMD: since 0138d94 a
+     service is built once `data/qmi-service-<svc>.json` exists, with
+     `QMI_HAVE_<SVC>` defined, and `common/qmi-message.h` includes
+     `qmi-message-<svc>.h` and, if present, `common/qmi-enums-<svc>.h`;
+     `service_name()` in `uqmid/cmd_table.c` and
+     `scripts/uqmi-commands.py` already know the three services;
    - `uqmi/commands.c`: the `#include "commands-<svc>.c"` lines;
    - `uqmi/commands.h`: the `__uqmi_<svc>_commands` entries of
      `__uqmi_commands` and the `#include "commands-<svc>.h"` lines;
