@@ -210,7 +210,7 @@ uqmid_modem_remove(struct modem *modem)
 		return 0;
 	}
 
-	/* TODO: move the assignment of closing_cb */
+	/* the device closes once DESTROY released every client */
 	modem->qmi->closing_cb = modem_remove_cb;
 	modem->qmi->closing_cb_data = modem;
 	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_REQ_DESTROY, modem);

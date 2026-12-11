@@ -4,9 +4,7 @@
 
 #include "osmocom/logging.h"
 
-/* TOOD: implement logging */
-
-/* TODO: improve modem_log() */
+/* uqmid logs to stderr; procd passes it on to the system log */
 #define modem_log(modem, level, fmt, args...) fprintf(stderr, "%s:%d " fmt "\n", modem->name, level, ## args)
 #define service_log(service, level, fmt, args...) \
 	fprintf(stderr, "%s:svc/%d:%d " fmt "\n", service->qmi->modem->name, service->service, level, ## args);

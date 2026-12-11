@@ -105,7 +105,7 @@ struct modem {
 	char *rev;
 
 	/* unsure if iccid should be here */
-	char *iccid; /* FIXME: iccid length is? */
+	char *iccid; /* up to 20 digits (ITU-T E.118) */
 	char imsi[16];
 
 	struct modem_config config;

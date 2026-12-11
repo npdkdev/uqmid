@@ -264,14 +264,13 @@ static void get_manuf_cb(struct qmi_service *service, struct qmi_request *req, s
 	ret = msg ? qmi_parse_dms_get_manufacturer_response(msg, &res) : req->ret;
 
 	if (ret) {
-		/* FIXME: No manufacturer. Ignoring */
+		/* not needed to connect: dump shows it empty */
 		modem_log(modem, LOGL_ERROR, "Failed to get a manufacturer.");
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_MANUFACTURER, NULL);
 		return;
 	}
 
 	if (!res.data.manufacturer) {
-		/* FIXME: No manufacturer */
 		modem_log(modem, LOGL_ERROR, "Got empty manufacturer.");
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_MANUFACTURER, NULL);
 		return;
@@ -293,14 +292,13 @@ static void get_model_cb(struct qmi_service *service, struct qmi_request *req, s
 	ret = msg ? qmi_parse_dms_get_model_response(msg, &res) : req->ret;
 
 	if (ret) {
-		/* FIXME: No model. Ignoring */
+		/* not needed to connect: dump shows it empty */
 		modem_log(modem, LOGL_ERROR, "Failed to get a model.");
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_MODEL, NULL);
 		return;
 	}
 
 	if (!res.data.model) {
-		/* FIXME: No model */
 		modem_log(modem, LOGL_ERROR, "Got empty model.");
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_MODEL, NULL);
 		return;
@@ -322,14 +320,13 @@ static void get_revision_cb(struct qmi_service *service, struct qmi_request *req
 	ret = msg ? qmi_parse_dms_get_revision_response(msg, &res) : req->ret;
 
 	if (ret) {
-		/* FIXME: No revision. Ignoring */
+		/* not needed to connect: dump shows it empty */
 		modem_log(modem, LOGL_ERROR, "Failed to get a revision.");
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_REVISION, NULL);
 		return;
 	}
 
 	if (!res.data.revision) {
-		/* FIXME: No revision */
 		modem_log(modem, LOGL_ERROR, "Got empty revision.");
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_REVISION, NULL);
 		return;
@@ -351,7 +348,7 @@ static void get_ids_cb(struct qmi_service *service, struct qmi_request *req, str
 	ret = msg ? qmi_parse_dms_get_ids_response(msg, &res) : req->ret;
 
 	if (ret) {
-		/* FIXME: No revision. Ignoring */
+		/* not needed to connect: dump shows them empty */
 		modem_log(modem, LOGL_ERROR, "Failed to get a IMEI.");
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_IMEI, NULL);
 		return;
@@ -468,7 +465,7 @@ static void dms_set_operating_mode_cb(struct qmi_service *service, struct qmi_re
 		return;
 	}
 
-	/* TODO: we should request the state again to validate the modem is following our request. */
+	/* POWERON reads the mode back before it goes on */
 	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_POWERSET, 0);
 }
 
@@ -543,7 +540,7 @@ static void wds_modify_profile_cb(struct qmi_service *service, struct qmi_reques
 	if (req->ret) {
 		modem_log(modem, LOGL_INFO, "Failed to modify profile list. Status %d/%s.", req->ret,
 			  uqmid_error_str(req->ret));
-		/* FIXME: add extended profile error */
+		/* go on with the profile as it is: start network then names the error */
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_MODIFIED_PROFILE, (void *)err);
 		return;
 	}
@@ -601,20 +598,7 @@ static void modem_st_configure_modem_onenter(struct osmo_fsm_inst *fi, uint32_t 
 	struct modem *modem = fi->priv;
 	struct qmi_service *wds = uqmi_service_find(modem->qmi, QMI_SERVICE_WDS);
 
-	switch (modem->config.pdp_type) {
-	case QMI_WDS_PDP_TYPE_IPV4:
-		modem->qmi->wds.ip_family = QMI_WDS_IP_FAMILY_IPV4;
-		break;
-	/* FIXME: add support for IPV4/IPV6 dual stack */
-	case QMI_WDS_PDP_TYPE_IPV4_OR_IPV6:
-	case QMI_WDS_PDP_TYPE_IPV6:
-		modem->qmi->wds.ip_family = QMI_WDS_IP_FAMILY_IPV6;
-		break;
-	default:
-		modem->qmi->wds.ip_family = QMI_WDS_IP_FAMILY_UNSPECIFIED;
-		break;
-	}
-
+	/* the IP family of each session is set on its client in START_IFACE */
 	tx_wds_get_profile_list(modem, wds, wds_get_profile_list_cb);
 }
 
@@ -630,7 +614,7 @@ static void modem_st_configure_modem(struct osmo_fsm_inst *fi, uint32_t event, v
 	switch (event) {
 	case MODEM_EV_RX_GET_PROFILE_LIST:
 		if (data) {
-			/* FIXME: create a profile when the modem has none */
+			/* qmi.sh creates no profile either; see docs/status.md */
 			modem_log(modem, LOGL_ERROR, "No 3GPP profile to put the APN in");
 			uqmid_modem_set_last_error(modem, "Modem has no 3GPP profile");
 			osmo_fsm_inst_state_chg(fi, MODEM_ST_FAILED, 0, 0);
@@ -645,7 +629,7 @@ static void modem_st_configure_modem(struct osmo_fsm_inst *fi, uint32_t event, v
 		osmo_fsm_inst_state_chg(fi, MODEM_ST_CONFIGURE_KERNEL, T_DEFAULT_S, 0);
 		break;
 	}
-	/* TODO: check if this is the default profile! */
+	/* start network names the profile index, so it need not be the default */
 }
 
 static void wda_set_data_format_cb(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg)
@@ -854,7 +838,7 @@ static void nas_force_search_cb(struct qmi_service *service, struct qmi_request 
 	if (req->ret) {
 		modem_log(modem, LOGL_INFO, "Failed to force a network search. Status %d/%s", req->ret,
 			  uqmid_error_str(req->ret));
-		/* FIXME: charge timer */
+		/* NETSEARCH asks again in 5 s */
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_FAILED, NULL);
 		return;
 	}
@@ -869,7 +853,7 @@ static void modem_st_netsearch_onenter(struct osmo_fsm_inst *fi, uint32_t old_st
 
 static void modem_st_netsearch(struct osmo_fsm_inst *fi, uint32_t event, void *data)
 {
-	/* TODO: register to internal indications */
+	/* polls serving system; the indication comes with the events (phase 5) */
 	struct modem *modem = fi->priv;
 	struct qmi_service *nas = uqmi_service_find(modem->qmi, QMI_SERVICE_NAS);
 

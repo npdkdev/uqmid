@@ -38,8 +38,8 @@
 
 #include "modem_tx.h"
 
-/* TODO: add qmap */
-/* TODO: check when we have to use the endpoint number (usb) */
+/* raw-ip without aggregation, as qmi.sh; QMAP and the endpoint TLV it needs
+ * are not used, see docs/status.md */
 int
 tx_wda_set_data_format(struct modem *modem, struct qmi_service *wda, request_cb cb)
 {

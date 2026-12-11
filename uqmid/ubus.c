@@ -49,8 +49,7 @@ static void uqmid_ubus_add_fd(void)
 static int uqmid_handle_restart(struct ubus_context *ctx, struct ubus_object *obj, struct ubus_request_data *req,
 				const char *method, struct blob_attr *msg)
 {
-	/* TODO: netifd is calling itself via exec, unsure if we need this also.
-	uqmid_restart(); */
+	/* uqmid never spawns or execs a process (docs/plan.md): nothing to do */
 	return 0;
 }
 
@@ -586,7 +585,7 @@ static void modem_get_opmode_cb(void *data, int opmode_err, int opmode)
 		blob_buf_init(&b, 0);
 		blobmsg_add_u16(&b, "opmode", opmode & 0xff);
 	}
-	/* TODO: add additional opmode as str */
+	/* the string form comes with dms_get_operating_mode (uqmi parity) */
 	ubus_send_reply(ubus_ctx, req, b.head);
 	ubus_complete_deferred_request(ubus_ctx, req, 0);
 	free(req);
@@ -685,7 +684,7 @@ static int modem_dump_state(struct ubus_context *ctx, struct ubus_object *obj, s
 	blob_add_addr(&b, "dns1", (struct sockaddr *)&dns->dns1);
 	blob_add_addr(&b, "dns2", (struct sockaddr *)&dns->dns2);
 	/* sim */
-	/* TODO: add human readable enum values */
+	/* sim_state_name below is the readable form */
 	blobmsg_add_u16(&b, "sim_state", modem->sim.state);
 	blobmsg_add_string(&b, "sim_state_name",  osmo_fsm_inst_state_name(modem->sim.fi));
 	blobmsg_add_u8(&b, "sim_use_upin", modem->sim.use_upin);
@@ -711,7 +710,7 @@ static struct ubus_method modem_instance_object_methods[] = {
 static struct ubus_object_type modem_instance_object_type =
 	UBUS_OBJECT_TYPE("uqmid_modem_instance", modem_instance_object_methods);
 
-/* TODO: rename modem, modem instance */
+/* uqmid.modem.* is a namespace only; each modem has its own object */
 static struct ubus_method modem_object_methods[] = {};
 
 static struct ubus_object_type modem_object_type = UBUS_OBJECT_TYPE("uqmid_modem", modem_object_methods);
