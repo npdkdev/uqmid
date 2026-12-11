@@ -103,3 +103,33 @@ values. Do not post the ids anywhere.
 9. **FCC**: only on a modem that needs FCC unlock (some Dell/Foxconn
    cards): `dms_set_fcc_authentication` gives no data or `"Not
    supported"`, as `--fcc-auth` did.
+
+## Phase 2: `uim`
+
+With the modem added and idle. Compare each answer with what upstream
+`uqmi -s -d /dev/cdc-wdm0` printed for the same command.
+
+1. **SIM state**: `ubus call uqmid.modem.<name> uim_get_sim_state` gives the
+   same fields as `uqmi --uim-get-sim-state`. Note `card_application_state`
+   and the tries.
+2. **Verify PIN**: only with a SIM that has a PIN and more than one try
+   left: `uim_verify_pin1 '{"value": "<pin>"}'` with the right PIN (no
+   reply data). Do not try a wrong PIN on a SIM with one try left.
+3. **Power cycle**: with the interface down, `uim_power_off '{"uim_slot":
+   "1"}'`, then `uim_get_sim_state` (expect `{}` or the card in an error
+   state), then `uim_power_on '{"uim_slot": "1"}'` and `uim_get_sim_state`
+   again. Note the `sim` events uqmid sent meanwhile and whether uqmid
+   powered the card on by itself after the power off.
+4. **Missing slot**: `uim_power_off` without `uim_slot` answers
+   `UIM-Slot not set. Use --uim-slot <slot> to set it.` and the SIM stays
+   on.
+5. **Logical channel**: only if the card has an application to select
+   (e.g. the USIM AID from the card, or one the owner knows), in one call:
+   `ubus call uqmid.modem.<name> uqmi '{"args": ["--uim-slot", "1",
+   "--uim-channel-open", "<aid>", "--uim-channel-id", "<id>",
+   "--uim-apdu-send", "<harmless READ>", "--uim-channel-close"]}'`, with
+   `<id>` the `channel_id` a first open answered. Note `sw1`, `sw2` and the
+   APDU response. Then open again with `uim_open_logical_channel` alone,
+   and check that a second, separate `uim_send_apdu` on that channel is
+   refused (the channel closed with its client, as after a uqmi call).
+   Modems without these messages answer `Not supported`; note which.

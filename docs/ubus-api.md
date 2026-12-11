@@ -746,7 +746,81 @@ Fixed (no golden compare, upstream uqmi crashes or sends a broken message):
 
 ### Service `uim`
 
-(phase 2, branch phase2-uim)
+Eight methods, each one request, each what uqmi prints:
+
+- `uim_get_sim_state`: "get card status". The first card that is present
+  (`card_slot` is its index + 1) and its first application of a known
+  type: `card_application_state`, `pin1_status`, `pin1_verify_tries`,
+  `pin1_unlock_tries`, and `pin2_*` only when the card has such an
+  application. When the application says that the UPIN replaces PIN1,
+  the PIN1 fields come from the card's UPIN. An application state beyond
+  `ready` is `unknown`; a PIN state uqmi has no name for is `Unknown`. No
+  card present: `{}`.
+- `uim_verify_pin1`, `uim_verify_pin2`: "verify PIN" with `value`, always
+  on the card in slot 1 (uqmi does not use `uim_slot` here). uqmi does not
+  check the PIN; it goes to the modem as given. No reply data.
+- `uim_power_off`, `uim_power_on`: "power off/on SIM" for `uim_slot`. No
+  reply data.
+- `uim_open_logical_channel`: "open logical channel" for `uim_slot` with
+  the AID in `value` (hex, at most 16 bytes); replies `channel_id`, `sw1`,
+  `sw2` (0 when the modem leaves them out).
+- `uim_close_logical_channel`: "logical channel" for `uim_slot` and
+  `uim_channel_id`. No reply data.
+- `uim_send_apdu`: "send APDU" for `uim_slot` with the command in `value`
+  (hex, at most 1024 bytes); replies `{"response": "<hex>"}`.
+
+```
+ubus call uqmid.modem.wwan uim_get_sim_state
+{
+	"card_slot": 1,
+	"card_application_state": "ready",
+	"pin1_status": "verified",
+	"pin1_verify_tries": 3,
+	"pin1_unlock_tries": 10,
+	"pin2_status": "verified",
+	"pin2_verify_tries": 3,
+	"pin2_unlock_tries": 10
+}
+
+ubus call uqmid.modem.wwan uim_send_apdu '{"uim_slot": "1", "uim_channel_id": "2", "value": "00b0000010"}'
+{ "response": "0102030405069000" }
+```
+
+Argument errors (`INVALID_ARGUMENT`, uqmi's text, nothing sent):
+
+| case | error |
+|---|---|
+| `uim_slot` not 1 or 2 | `Invalid UIM-Slot value. Allowed: [1,2]` |
+| `uim_channel_id` not 1 to 4 | `Invalid Channel-ID value. Allowed: [1,2,3,4]` |
+| no `uim_slot` (power, close, APDU) | `UIM-Slot not set. Use --uim-slot <slot> to set it.` |
+| no `uim_slot` (open) | `UIM-Slot not set` |
+| no `uim_channel_id` (close) | `Invalid channel-id set.` |
+| AID odd length, over 16 bytes or not hex | `Invalid AID argument` |
+| APDU odd length, over 1024 bytes or not hex | `Invalid APDU argument` |
+
+uqmi quirks kept on purpose (same requests as uqmi):
+
+- `uim_send_apdu` without `uim_channel_id` sends channel id 255.
+- `uim_slot` and `uim_channel_id` are read with `strtoul` into an `int`, so
+  `"4294967297"` is slot 1.
+- An empty AID or APDU (`""`) is sent as an empty array.
+- In the `uqmi` method, `--uim-slot` and `--uim-channel-id` apply to every
+  command of the line wherever they stand (uqmi runs the options first),
+  the last one counting; the commands stop at the first one that fails.
+
+A logical channel belongs to the QMI client that opened it, and the modem
+closes it when that client is released. uqmi released its client when it
+exited, so a channel lived for one uqmi call. `uim_open_logical_channel`
+therefore runs on a client of its own (`own_client`), released when the
+call ends: open, APDUs on the channel and close go in one `uqmi` call
+(`--uim-slot 1 --uim-channel-open <aid> --uim-channel-id <id>
+--uim-apdu-send <apdu> --uim-channel-close`). This also keeps channels
+that nobody closes from filling the card.
+
+`uim_power_off` acts on the card that uqmid's own SIM state machine
+watches: on a modem that sends the card status indication, uqmid sees the
+card go away as it would on a hot swap (docs/hardware-test.md, phase 2,
+`uim`). The fake device does not send that indication for power off/on.
 
 ### Service `wda`
 
