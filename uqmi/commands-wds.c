@@ -120,6 +120,8 @@ uqmi_wds_profile_identifier_parse(char *arg, struct uqmi_wds_profile_identifier 
 		return -1;
 
 	p_type = strtok(arg, ",");
+	if (!p_type)
+		return -1;
 
 	if (uqmi_wds_profile_type_parse(p_type, &profile->type))
 		return -1;
@@ -564,11 +566,15 @@ cmd_wds_get_profile_settings_cb(struct qmi_dev *qmi, struct qmi_request *req, st
 
 	p = blobmsg_open_table(&status, NULL);
 
-	blobmsg_add_string(&status, "apn", res.data.apn_name);
+	/* a TLV the modem left out is NULL: upstream uqmi crashed on it */
+	if (res.data.apn_name)
+		blobmsg_add_string(&status, "apn", res.data.apn_name);
 	if (res.set.pdp_type && (int) res.data.pdp_type < ARRAY_SIZE(pdp_types))
 		blobmsg_add_string(&status, "pdp-type", pdp_types[res.data.pdp_type].pdp_name);
-	blobmsg_add_string(&status, "username", res.data.username);
-	blobmsg_add_string(&status, "password", res.data.password);
+	if (res.data.username)
+		blobmsg_add_string(&status, "username", res.data.username);
+	if (res.data.password)
+		blobmsg_add_string(&status, "password", res.data.password);
         if (res.set.authentication && (int) res.data.authentication < ARRAY_SIZE(auth_modes))
                 blobmsg_add_string(&status, "auth", auth_modes[res.data.authentication].auth_name);
 	blobmsg_add_u8(&status, "no-roaming", res.data.roaming_disallowed_flag);
