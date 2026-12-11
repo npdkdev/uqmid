@@ -86,6 +86,8 @@ sub gen_tlv_parse_field($$$$) {
 			$var_data .= $indent."\t$curvar++;\n";
 			$data .= $indent."$iterator = $size;\n";
 			$data .= $indent."$var = __qmi_alloc_static($iterator * sizeof($var\[0]));\n";
+			$data .= $indent."if (!$var)\n";
+			$data .= $indent."\tgoto error_len;\n";
 			$data .= $indent."while($iterator\-- > 0) {\n";
 		}
 
@@ -129,6 +131,8 @@ sub gen_tlv_parse_field($$$$) {
 			$data .= $indent."\t$iterator = $maxsize;\n";
 		};
 		$data .= $indent.$var." = __qmi_copy_string(get_next($iterator), $iterator);\n";
+		$data .= $indent."if (!$var)\n";
+		$data .= $indent."\tgoto error_len;\n";
 		return $data, 1;
 	} elsif ($type eq "guint-sized") {
 		my $size = $elem->{"guint-size"};
@@ -414,7 +418,11 @@ sub gen_tlv_val_set($$$$$)
 			$data .= $indent.&$put("$iterator");
 		};
 
-		$data .= $indent."strncpy(__qmi_alloc_static($iterator), $cname, $iterator);\n";
+		$data .= $indent."{\n";
+		$data .= $indent."\tchar *__str = __qmi_alloc_static($iterator);\n";
+		$data .= $indent."\tif (__str)\n";
+		$data .= $indent."\t\tstrncpy(__str, $cname, $iterator);\n";
+		$data .= $indent."}\n";
 
 		return $data, 1;
 	};
@@ -508,8 +516,9 @@ print <<EOF;
 #define copy_tlv(_val, _size) \\
 	do { \\
 		unsigned int __size = _size; \\
-		if (__size > 0) \\
-			memcpy(__qmi_alloc_static(__size), _val, __size); \\
+		void *__dst = __size > 0 ? __qmi_alloc_static(__size) : NULL; \\
+		if (__dst) \\
+			memcpy(__dst, _val, __size); \\
 	} while (0);
 
 #define put_tlv_var(_type, _val, _size) \\

@@ -18,6 +18,7 @@
 
 struct modem;
 struct ubus_context;
+struct blob_attr;
 
 extern struct ubus_context *ubus_ctx;
 int uqmid_ubus_init(const char *path);
@@ -25,6 +26,7 @@ int uqmid_ubus_init(const char *path);
 int uqmid_ubus_modem_add(struct modem *modem);
 void uqmid_ubus_modem_destroy(struct modem *modem);
 void uqmid_ubus_modem_state_event(struct modem *modem, const char *previous);
+void uqmid_ubus_modem_event(struct modem *modem, const char *event, struct blob_attr *fields);
 void uqmid_ubus_sim_event(struct modem *modem, const char *state);
 void uqmid_ubus_packet_service_event(struct modem *modem, bool connected, int ip_family, int reason);
 const char *uqmid_state_str(const char *fsm_name, char *buf, size_t len);

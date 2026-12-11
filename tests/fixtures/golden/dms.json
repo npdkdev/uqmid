@@ -1,0 +1,55 @@
+{
+ "_comment": "DMS replies for tests/test_golden_dms.py; all values are made up. PIN requests are answered by tests/fake/dms.py.",
+ "replies": [
+  {
+   "service": 2,
+   "message": 32,
+   "tlvs": [
+    [
+     1,
+     "80f0fa0280d1f0080302040405080a"
+    ]
+   ]
+  },
+  {
+   "service": 2,
+   "message": 36,
+   "tlvs": [
+    [
+     1,
+     "3135353535353530313030"
+    ]
+   ]
+  },
+  {
+   "service": 2,
+   "message": 60,
+   "tlvs": [
+    [
+     1,
+     "3839303030303030303030303030303030303139"
+    ]
+   ]
+  },
+  {
+   "service": 2,
+   "message": 67,
+   "tlvs": [
+    [
+     1,
+     "303031303130313233343536373839"
+    ]
+   ]
+  },
+  {
+   "service": 2,
+   "message": 0,
+   "tlvs": []
+  },
+  {
+   "service": 2,
+   "message": 21855,
+   "tlvs": []
+  }
+ ]
+}

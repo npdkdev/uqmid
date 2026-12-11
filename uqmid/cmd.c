@@ -117,6 +117,9 @@ struct cmd_run {
 	struct blob_attr *result;
 	int status;
 	char *error;
+
+	/* a job instead of a uqmi run (cmd.h) */
+	struct uqmid_cmd_job *job;
 };
 
 static LIST_HEAD(queue);
@@ -383,7 +386,16 @@ static void cmd_answer(struct qmi_service *service, struct qmi_request *req, str
 		ret = QMI_ERROR_DEVICE_GONE;
 
 	if (!ret) {
+		/* an answer with more data than uqmi's 2048 byte parse buffer
+		 * holds fails; upstream uqmi aborted */
+		qmi_overflow_take();
 		uqmi_cmd_answer(idx, msg);
+		if (qmi_overflow_take()) {
+			uqmi_cmd_status_init();
+			uqmi_cmd_add_error("Answer too large");
+			cmd_step_failed(run, idx, UBUS_STATUS_UNKNOWN_ERROR);
+			return;
+		}
 		cmd_step_output(run, idx);
 		run->pos++;
 		cmd_schedule(run);
@@ -519,7 +531,17 @@ static int cmd_send(struct cmd_run *run, int idx, char *arg)
 		return -1;
 	}
 
+	/* a request that does not fit (a TLV beyond uqmi's 2048 byte buffer,
+	 * the TLVs beyond the message) is refused; upstream uqmi aborted */
+	qmi_overflow_take();
+	qmi_msg_set_end((uint8_t *) msg + UQMI_CMD_MSG_LEN);
 	res = uqmi_cmd_prepare(idx, msg, arg);
+	qmi_msg_set_end(NULL);
+	if (qmi_overflow_take() && res == UQMI_STEP_REQUEST) {
+		uqmi_cmd_status_init();
+		uqmi_cmd_add_error("Invalid argument");
+		res = UQMI_STEP_EXIT;
+	}
 	if (res != UQMI_STEP_REQUEST) {
 		talloc_free(req);
 		return res;
@@ -625,6 +647,10 @@ static void cmd_run_next(struct uloop_timeout *t)
 
 	current = run;
 	run->started = true;
+	if (run->job) {
+		run->job->start(run->job);
+		return;
+	}
 	run->options = true;
 	run->pos = 0;
 	if (run->timeout_ms)
@@ -633,8 +659,47 @@ static void cmd_run_next(struct uloop_timeout *t)
 	cmd_schedule(run);
 }
 
+/*
+ * A guard against huge ubus calls only: what does not fit in a request is
+ * refused when the request is built (cmd_send). The longest uqmi argument
+ * is an APDU, 2048 hex digits.
+ */
+#define CMD_MAX_ARG	4096
+
+static bool cmd_args_fit(struct cmd_run *run)
+{
+	int i;
+
+	for (i = 0; i < run->n_steps; i++)
+		if (run->steps[i].arg && strlen(run->steps[i].arg) > CMD_MAX_ARG)
+			return false;
+	return true;
+}
+
 static int cmd_run_queue(struct ubus_context *ctx, struct ubus_request_data *req, struct cmd_run *run)
 {
+	if (!cmd_args_fit(run)) {
+		int ret = UBUS_STATUS_INVALID_ARGUMENT;
+
+		if (run->method < 0) {
+			/* as a refused command: ok false, the error as the only entry */
+			void *entry = blobmsg_open_table(&run->out, NULL);
+
+			blobmsg_add_string(&run->out, "value", "Invalid argument");
+			blobmsg_close_table(&run->out, entry);
+			blobmsg_close_array(&run->out, run->output);
+			blobmsg_add_u8(&run->out, "ok", false);
+			ubus_send_reply(ctx, req, run->out.head);
+			ret = UBUS_STATUS_OK;
+		} else {
+			blob_buf_init(&b, 0);
+			blobmsg_add_string(&b, "error", "Invalid argument");
+			ubus_send_reply(ctx, req, b.head);
+		}
+		talloc_free(run);
+		return ret;
+	}
+
 	if (n_queued >= CMD_MAX_QUEUED) {
 		talloc_free(run);
 		blob_buf_init(&b, 0);
@@ -658,9 +723,14 @@ void uqmid_cmd_modem_gone(struct modem *modem)
 	list_for_each_entry_safe(run, tmp, &queue, list) {
 		if (run->modem != modem)
 			continue;
+		run->modem = NULL;
+		/* a job finds out at its turn */
+		if (run->job) {
+			run->job->modem = NULL;
+			continue;
+		}
 		list_del_init(&run->list);
 		n_queued--;
-		run->modem = NULL;
 		if (run->method < 0) {
 			/* nothing ran: the call itself fails */
 			run->method = 0;
@@ -671,8 +741,43 @@ void uqmid_cmd_modem_gone(struct modem *modem)
 	}
 
 	/* the running one fails at its next step */
-	if (current && current->modem == modem)
+	if (current && current->modem == modem) {
 		current->modem = NULL;
+		if (current->job)
+			current->job->modem = NULL;
+	}
+}
+
+int uqmid_cmd_job_queue(struct uqmid_cmd_job *job)
+{
+	struct cmd_run *run;
+
+	if (n_queued >= CMD_MAX_QUEUED)
+		return -EBUSY;
+	run = cmd_run_alloc(job->modem, 0);
+	if (!run)
+		return -ENOMEM;
+	run->job = job;
+	job->run = run;
+	list_add_tail(&run->list, &queue);
+	n_queued++;
+	uloop_timeout_set(&kick_timer, 0);
+
+	return 0;
+}
+
+void uqmid_cmd_job_done(struct uqmid_cmd_job *job)
+{
+	struct cmd_run *run = job->run;
+
+	if (!list_empty(&run->list)) {
+		list_del(&run->list);
+		n_queued--;
+	}
+	if (current == run)
+		current = NULL;
+	talloc_free(run);
+	uloop_timeout_set(&kick_timer, 0);
 }
 
 /* --- ubus ------------------------------------------------------------------ */
@@ -927,7 +1032,9 @@ struct cmd_service_policy {
 	int n;
 };
 
-static struct cmd_service_policy policies[8];
+/* one per service that has methods (7 in phase 2; SAR, LOC and TMD come
+ * in phase 4), and the end marker */
+static struct cmd_service_policy policies[16];
 
 static struct cmd_service_policy *cmd_service_policy(const char *service)
 {

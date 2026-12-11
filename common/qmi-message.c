@@ -28,6 +28,38 @@
 static uint8_t buf[QMI_BUFFER_LEN];
 static unsigned int buf_ofs;
 
+/*
+ * uqmi aborts when message data does not fit; uqmid clears this so that a
+ * request or an answer that does not fit fails instead (NULL from the
+ * allocators, the TLV left out), with qmi_overflow_take() telling.
+ */
+bool qmi_alloc_abort = true;
+static bool overflow;
+static void *msg_end;
+
+static void *qmi_overflow(void)
+{
+	if (qmi_alloc_abort) {
+		fprintf(stderr, "ERROR: static buffer for message data too small\n");
+		abort();
+	}
+	overflow = true;
+	return NULL;
+}
+
+bool qmi_overflow_take(void)
+{
+	bool ret = overflow;
+
+	overflow = false;
+	return ret;
+}
+
+void qmi_msg_set_end(void *end)
+{
+	msg_end = end;
+}
+
 uint8_t *__qmi_get_buf(unsigned int *ofs)
 {
 	*ofs = buf_ofs;
@@ -43,10 +75,8 @@ void *__qmi_alloc_static(unsigned int len)
 {
 	void *ret;
 
-	if (buf_ofs + len > sizeof(buf)) {
-		fprintf(stderr, "ERROR: static buffer for message data too small\n");
-		abort();
-	}
+	if (len > sizeof(buf) - buf_ofs)
+		return qmi_overflow();
 
 	ret = &buf[buf_ofs];
 	buf_ofs += len;
@@ -57,6 +87,9 @@ void *__qmi_alloc_static(unsigned int len)
 char *__qmi_copy_string(void *data, unsigned int len)
 {
 	char *res;
+
+	if (len >= sizeof(buf) - buf_ofs)
+		return qmi_overflow();
 
 	res = (char *) &buf[buf_ofs];
 	buf_ofs += len + 1;
@@ -106,6 +139,14 @@ static struct tlv *qmi_msg_next_tlv(struct qmi_msg *qm, int add)
 void tlv_new(struct qmi_msg *qm, uint8_t type, uint16_t len, void *data)
 {
 	struct tlv *tlv;
+
+	if (msg_end) {
+		tlv = qmi_msg_next_tlv(qm, 0);
+		if ((uint8_t *) msg_end - (uint8_t *) tlv < (long) (sizeof(*tlv) + len)) {
+			qmi_overflow();
+			return;
+		}
+	}
 
 	tlv = qmi_msg_next_tlv(qm, sizeof(*tlv) + len);
 	tlv->type = type;

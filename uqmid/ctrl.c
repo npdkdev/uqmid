@@ -70,6 +70,14 @@ int uqmi_ctrl_request_clientid(struct qmi_service *service)
 	req->cb_data = service;
 	req->msg = msg;
 
+	/* the client id is part of the request that asked for it: wait as
+	 * long as that request waits (a network scan up to 30 s) */
+	if (!list_empty(&service->reqs)) {
+		struct qmi_request *first = list_first_entry(&service->reqs, struct qmi_request, list);
+
+		req->timeout_ms = first->timeout_ms;
+	}
+
 	return uqmi_service_send_msg(ctrl, req);
 }
 

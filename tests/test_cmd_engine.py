@@ -80,6 +80,69 @@ class Engine(GoldenTestCase):
                          (2, {"error": "Missing argument 'value'"}))
         self.assertEqual(self.call("uqmi", {})[0], 2)
 
+    def test_argument_limits(self):
+        # an argument over 4096 bytes is refused before anything is sent
+        self.clear()
+        huge = "a" * 4097
+        self.assertEqual(self.call("wds_get_profile_list", {"value": huge}),
+                         (2, {"error": "Invalid argument"}))
+        rc, reply = self.call("uqmi", {"args": ["--apn", huge, "--get-imei"]})
+        self.assertEqual((rc, reply), (0, {"output": [{"value": "Invalid argument"}], "ok": False}))
+        self.assertEqual(self.dev.log(), [])
+
+    def test_request_too_large(self):
+        # a request that does not fit (uqmi aborted): refused, nothing sent
+        self.clear()
+        # one TLV beyond uqmi's 2048 byte buffer
+        rc, reply = self.call("wds_create_profile", {"value": "3gpp", "apn": "a" * 3000})
+        self.assertEqual((rc, reply), (2, {"error": "Invalid argument"}))
+        # TLVs that fit one by one, but not together in the message
+        rc, reply = self.call("wds_create_profile", {"value": "3gpp", "apn": "a" * 1500,
+                                                     "username": "u" * 1500, "password": "p" * 1500})
+        self.assertEqual((rc, reply), (2, {"error": "Invalid argument"}))
+        rc, reply = self.call("uqmi", {"args": ["--create-profile", "3gpp", "--apn", "a" * 3000]})
+        self.assertEqual((rc, reply), (0, {"output": [{"value": "Invalid argument"}], "ok": False}))
+        self.assertEqual(self.dev.log(), [])
+
+        # a long one that fits still goes out
+        # (the fake device does not know the message: Not supported)
+        rc, _ = self.call("wds_create_profile", {"value": "3gpp", "apn": "a" * 2000})
+        self.assertNotEqual(rc, 2)
+        self.assertEqual(len(self.dev.requests(0x01, 0x27)), 1)
+
+    def test_answer_too_large(self):
+        # an answer with more data than uqmi's parse buffer (uqmi aborted)
+        DMS_GET_MSISDN, WDS, WDS_GET_PROFILE_SETTINGS = 0x24, 0x01, 0x2b
+        self.dev.cmd(cmd="respond", service=DMS, message=DMS_GET_MSISDN,
+                     tlvs=[[0x01, ("5" * 3000).encode().hex()]], replace=True)
+        self.assertEqual(self.call("dms_get_msisdn"), (9, {"error": "Answer too large"}))
+        rc, reply = self.call("uqmi", {"args": ["--get-msisdn"]})
+        self.assertEqual((rc, reply), (0, {"output": [{"value": "Answer too large"}], "ok": False}))
+        # strings that fit one by one, but not together
+        self.dev.cmd(cmd="respond", service=WDS, message=WDS_GET_PROFILE_SETTINGS,
+                     tlvs=[[0x10, ("n" * 1500).encode().hex()],
+                           [0x14, ("a" * 1500).encode().hex()]], replace=True)
+        self.assertEqual(self.call("wds_get_profile_settings", {"value": "3gpp,1"}),
+                         (9, {"error": "Answer too large"}))
+
+        # uqmid is still there, and a long answer that fits comes through
+        msisdn = "5" * 2000
+        self.dev.cmd(cmd="respond", service=DMS, message=DMS_GET_MSISDN,
+                     tlvs=[[0x01, msisdn.encode().hex()]], replace=True)
+        self.assertEqual(self.call("dms_get_msisdn"), (0, {"value": msisdn}))
+
+    def test_slow_client_id(self):
+        # the client id request waits as long as the request that needs it
+        # (uqmi waited for it without a limit); wds_reset runs on a new
+        # client, so it always asks for one
+        self.dev.cmd(cmd="respond", service=0x01, message=0x00, tlvs=[], replace=True)
+        self.dev.cmd(cmd="delay", ms=6000)
+        try:
+            rc, reply = self.call("wds_reset", {"timeout_ms": 20000}, timeout=30)
+        finally:
+            self.dev.cmd(cmd="delay", ms=0)
+        self.assertEqual((rc, reply), (0, None))
+
     def test_hidden_command(self):
         # nas_set_system_selection runs only when an option queued it
         self.assertEqual(self.call("nas_set_system_selection", {}),

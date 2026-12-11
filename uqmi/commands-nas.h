@@ -35,7 +35,13 @@
 	__uqmi_command(nas_get_system_info, get-system-info, no, QMI_SERVICE_NAS), \
 	__uqmi_command(nas_get_lte_cphy_ca_info, get-lte-cphy-ca-info, no, QMI_SERVICE_NAS), \
 	__uqmi_command(nas_get_cell_location_info, get-cell-location-info, no, QMI_SERVICE_NAS), \
-	__uqmi_command(nas_get_tx_rx_info, get-tx-rx-info, required, QMI_SERVICE_NAS) \
+	__uqmi_command(nas_get_tx_rx_info, get-tx-rx-info, required, QMI_SERVICE_NAS), \
+	__uqmi_command(nas_get_home_network, get-home-network, no, QMI_SERVICE_NAS), \
+	__uqmi_command(nas_get_operator_name, get-operator-name, no, QMI_SERVICE_NAS), \
+	__uqmi_command(nas_get_rf_band_info, get-rf-band-info, no, QMI_SERVICE_NAS), \
+	__uqmi_command(nas_get_system_selection, get-system-selection, no, QMI_SERVICE_NAS), \
+	__uqmi_command(nas_set_band_preference, band-preference, required, CMD_TYPE_OPTION), \
+	__uqmi_command(nas_set_lte_bands, lte-bands, required, CMD_TYPE_OPTION) \
 
 #define nas_helptext \
 		"  --set-network-modes <modes>:      Set usable network modes (Syntax: <mode1>[,<mode2>,...])\n" \
@@ -56,4 +62,10 @@
 		"  --get-lte-cphy-ca-info:           Get LTE Cphy CA Info\n" \
 		"  --get-cell-location-info:         Get Cell Location Info\n" \
 		"  --get-tx-rx-info <radio>:         Get TX/RX Info (gsm, umts, lte, 5gnr)\n" \
+		"  --get-home-network:               Get home network\n" \
+		"  --get-operator-name:              Get operator name\n" \
+		"  --get-rf-band-info:               Get RF band information\n" \
+		"  --get-system-selection:           Get system selection preference\n" \
+		"  --band-preference <hex>:          Set band preference (64 bit mask)\n" \
+		"  --lte-bands <bands>:              Set LTE bands (Syntax: <band1>[,<band2>,...])\n" \
 

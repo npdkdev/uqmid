@@ -1,0 +1,16 @@
+{
+  "_comment": "WDS answers for tests/test_golden_wds.py; all values are made up",
+  "replies": [
+    {"service": 1, "message": 0, "tlvs": [], "replace": true},
+    {"service": 1, "message": 39, "tlvs": [[1, "0003"]], "replace": true},
+    {"service": 1, "message": 41, "tlvs": [], "replace": true},
+    {"service": 1, "message": 42, "replace": true,
+     "tlvs": [[1, "0300010870726f66696c65310002096578616d706c652e6e0003000000"]]},
+    {"service": 1, "message": 43, "replace": true,
+     "tlvs": [[16, "70726f66696c6531"], [17, "03"], [20, "696e7465726e65742e6578616d706c65"],
+              [27, "75736572"], [28, "736563726574"], [29, "03"], [62, "01"], [47, "00"]]},
+    {"service": 1, "message": 73, "tlvs": [[1, "02"]], "replace": true},
+    {"service": 1, "message": 74, "tlvs": [], "replace": true},
+    {"service": 1, "message": 162, "tlvs": [], "replace": true}
+  ]
+}

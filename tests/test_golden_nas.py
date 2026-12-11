@@ -3,11 +3,10 @@
 
 Every NAS command of uqmi is run twice per case: through the `uqmi` method
 and through its per-command method, each compared with upstream uqmi on its
-own fake device. Besides the comparison of golden.py, check_strict() also
-compares the printed JSON with key order and repeated keys kept, because
-some NAS replies repeat a key inside one object (uqmi adds several
-"neighboring_geran" tables to "umts_info") and a dict comparison would hide
-a difference there.
+own fake device. golden.py compares the printed JSON with key order and
+repeated keys kept, because some NAS replies repeat a key inside one object
+(uqmi adds several "neighboring_geran" tables to "umts_info") and a dict
+comparison would hide a difference there.
 
 The fake device keeps the system selection preference between set and get
 (tests/fake/nas.py), so a set followed by --get-plmn shows what was sent.
@@ -23,11 +22,10 @@ the table make upstream uqmi read past the table or through a NULL entry
 
 import json
 import struct
-import subprocess
 import time
 import unittest
 
-from golden import GoldenTestCase, OBJ, method_args, parse_printed
+from golden import GoldenTestCase, OBJ, method_args
 
 NAS = 0x03
 
@@ -251,96 +249,6 @@ def fixture_file():
             "replies": replies}
 
 
-class Loose:
-    """A parser for what uqmi prints: JSON, except that a table may hold
-    members without a name (uqmi adds unnamed tables to named ones, e.g. the
-    cells of "intrafrequency_lte_info"); blobmsg_format_json() prints those
-    as bare values. Objects come back as ("{}", [(name or None, value)]),
-    in order, with repeated names kept."""
-
-    def __init__(self, text):
-        self.s = text
-        self.i = 0
-        self.dec = json.JSONDecoder()
-
-    def ws(self):
-        while self.i < len(self.s) and self.s[self.i] in " \t\r\n":
-            self.i += 1
-
-    def value(self):
-        self.ws()
-        c = self.s[self.i]
-        if c == "{":
-            return self.container("}", True)
-        if c == "[":
-            return ("[]", [v for _, v in self.container("]", False)[1]])
-        v, self.i = self.dec.raw_decode(self.s, self.i)
-        return v
-
-    def container(self, end, named):
-        self.i += 1
-        members = []
-        self.ws()
-        if self.s[self.i] == end:
-            self.i += 1
-            return ("{}", members)
-        while True:
-            self.ws()
-            name = None
-            if named and self.s[self.i] == '"':
-                save = self.i
-                key, self.i = self.dec.raw_decode(self.s, self.i)
-                self.ws()
-                if self.s[self.i] == ":":
-                    self.i += 1
-                    name = key
-                else:
-                    self.i = save
-            members.append((name, self.value()))
-            self.ws()
-            c = self.s[self.i]
-            self.i += 1
-            if c == end:
-                return ("{}", members)
-            if c != ",":
-                raise ValueError("bad JSON at %d: %r" % (self.i, self.s))
-
-    @classmethod
-    def parse(cls, text):
-        p = cls(text)
-        v = p.value()
-        p.ws()
-        if p.i != len(text):
-            raise ValueError("trailing data: %r" % text)
-        return v
-
-
-def printed_loose(text):
-    """uqmi's stdout (single line mode) as a list of (name, value)"""
-    out = []
-    for line in text.splitlines():
-        if not line:
-            continue
-        _, members = Loose.parse("{" + line + "}")
-        out.append(members[0])
-    return out
-
-
-def members(obj):
-    return dict(obj[1])
-
-
-def plain(v):
-    """a Loose value as json.loads() would give it (unnamed members under
-    the key None)"""
-    if isinstance(v, tuple):
-        kind, items = v
-        if kind == "[]":
-            return [plain(x) for x in items]
-        return {k: plain(x) for k, x in items}
-    return v
-
-
 class Nas(GoldenTestCase):
     fixtures = ["nas.json"]
 
@@ -356,60 +264,9 @@ class Nas(GoldenTestCase):
     def fail(self, message, error=ERR_NOT_SUPPORTED):
         self.respond(message, [], result=1, error=error)
 
-    def ubus_raw(self, method, params, timeout=10):
-        cmd = [self.env.ubus_bin, "-s", self.env.sock, "-S", "-t", str(timeout),
-               "call", OBJ, method]
-        if params is not None:
-            cmd.append(json.dumps(params))
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 5)
-        out = r.stdout.strip()
-        return r.returncode, Loose.parse(out) if out else None
-
-    def check_strict(self, *args, timeout=10):
-        """golden(), with member order, repeated names and unnamed members
-        kept (and so also for output that is not valid JSON)"""
-        self.clear()
-        rc, out, err = self.run_ref(*args, timeout=timeout)
-        urc, reply = self.ubus_raw("uqmi", {"args": list(args)}, timeout=timeout)
-        self.assertEqual(urc, 0, "uqmi method failed")
-        reply = members(reply)
-        got = []
-        for entry in reply["output"][1]:
-            e = members(entry)
-            got.append((e.get("name"), e["value"]))
-        self.assertEqual(got, printed_loose(out), "output differs")
-        self.assertEqual(reply["ok"], rc == 0, "exit code %d, ok %s" % (rc, reply["ok"]))
-        self.assertEqual(reply.get("stderr", ""), err, "stderr differs")
-        self.check_requests()
-
-    def strict_method(self, method, params=None, timeout=10):
-        """golden_method(), compared as check_strict() does; returns
-        (status, reply) with the reply as a plain dict where it is JSON"""
-        self.clear()
-        rc, out, err = self.run_ref(*method_args(method, params), timeout=timeout)
-        urc, raw = self.ubus_raw(method, params, timeout=timeout)
-        printed = printed_loose(out)
-        if rc == 0:
-            self.assertEqual(urc, 0, "method failed: %r" % (raw,))
-            self.assertLessEqual(len(printed), 1, "more than one printed value")
-            if not printed:
-                self.assertIsNone(raw)
-            else:
-                name, value = printed[0]
-                if name:
-                    expect = ("{}", [(name, value)])
-                elif isinstance(value, tuple) and value[0] == "{}":
-                    expect = value
-                else:
-                    expect = ("{}", [("value", value)])
-                self.assertEqual(raw, expect, "reply differs")
-        else:
-            self.assertNotEqual(urc, 0, "method succeeded, uqmi failed")
-            text = printed[-1][1] if printed else err.strip()
-            if text:
-                self.assertEqual(raw, ("{}", [("error", text)]))
-        self.check_requests()
-        return urc, plain(raw)
+    # strict comparison is what golden() and golden_method() do now
+    check_strict = GoldenTestCase.golden
+    strict_method = GoldenTestCase.golden_method
 
     def both(self, option, method, params=None, timeout=10):
         """the uqmi method and the per-command method, strictly compared"""

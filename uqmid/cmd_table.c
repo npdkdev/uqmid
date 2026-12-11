@@ -64,6 +64,9 @@ static const char * const own_client[] = {
 	"wds_set_ip_family",
 	"wds_bind_mux",
 	"wds_reset",
+	"dms_reset",
+	/* a logical channel belongs to the client that opened it */
+	"uim_open_logical_channel",
 };
 
 #define __uqmi_command(_name, _optname, _arg, _type) \
@@ -93,6 +96,9 @@ static const char *service_name(int type, const char *name)
 		{ QMI_SERVICE_WMS, "wms" },
 		{ QMI_SERVICE_WDA, "wda" },
 		{ QMI_SERVICE_UIM, "uim" },
+		{ QMI_SERVICE_LOC, "loc" },
+		{ QMI_SERVICE_SAR, "sar" },
+		{ QMI_SERVICE_TMD, "tmd" },
 	};
 	int i;
 

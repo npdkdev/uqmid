@@ -54,6 +54,28 @@
 #include "qmi-enums-uim.h"
 #include "qmi-message-uim.h"
 
+/* phase 4 services, built when their data file is there (CMakeLists.txt) */
+#ifdef QMI_HAVE_LOC
+#if __has_include("qmi-enums-loc.h")
+#include "qmi-enums-loc.h"
+#endif
+#include "qmi-message-loc.h"
+#endif
+
+#ifdef QMI_HAVE_SAR
+#if __has_include("qmi-enums-sar.h")
+#include "qmi-enums-sar.h"
+#endif
+#include "qmi-message-sar.h"
+#endif
+
+#ifdef QMI_HAVE_TMD
+#if __has_include("qmi-enums-tmd.h")
+#include "qmi-enums-tmd.h"
+#endif
+#include "qmi-message-tmd.h"
+#endif
+
 #define qmi_set(_data, _field, _val) \
 	do { \
 		(_data)->set._field = 1; \
@@ -109,6 +131,10 @@ void __qmi_alloc_reset(void);
 void *__qmi_alloc_static(unsigned int len);
 char *__qmi_copy_string(void *data, unsigned int len);
 uint8_t *__qmi_get_buf(unsigned int *ofs);
+
+extern bool qmi_alloc_abort;
+bool qmi_overflow_take(void);
+void qmi_msg_set_end(void *end);
 
 static inline int tlv_data_len(struct tlv *tlv)
 {

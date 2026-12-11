@@ -1,0 +1,10 @@
+{
+  "replies": [
+    {"service": 11, "message": 38, "tlvs": [[16, "0305"]]},
+    {"service": 11, "message": 48, "tlvs": []},
+    {"service": 11, "message": 49, "tlvs": []},
+    {"service": 11, "message": 66, "tlvs": [[16, "02"], [17, "9000"], [18, "046f028201"]]},
+    {"service": 11, "message": 63, "tlvs": []},
+    {"service": 11, "message": 59, "tlvs": [[16, "08000102030405069000"]]}
+  ]
+}

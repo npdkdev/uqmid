@@ -28,7 +28,9 @@
 #include <libubox/blob.h>
 
 /* the message buffer a step writes its request into (as uqmi's) */
-#define UQMI_CMD_MSG_LEN 2048
+/* room for a request: the arguments of a run are limited (uqmid/cmd.c,
+ * CMD_MAX_ARGS) so that what the handlers encode always fits */
+#define UQMI_CMD_MSG_LEN 4096
 
 /* what a step's prepare asks for (uqmi's enum qmi_cmd_result) */
 enum uqmi_step {

@@ -15,6 +15,7 @@ import unittest
 
 from harness import EnvTestCase, wait_for
 
+UBUS_STATUS_INVALID_ARGUMENT = 2
 UBUS_STATUS_TIMEOUT = 7
 UBUS_STATUS_CONNECTION_FAILED = 10
 CTL = 0
@@ -44,6 +45,23 @@ class Lifecycle(EnvTestCase):
 
     def states(self, log):
         return [data["state"] for _, data in log.events(STATE_EVENT)]
+
+    def test_bad_names(self):
+        # the name becomes part of the ubus object: names that cannot be
+        # used are refused, nothing is opened, uqmid stays up
+        dev = self.env.fake_device()
+        self.env.start_uqmid()
+        for name in ("", "wwan/0", "a.b", "a b", "x" * 65, "a;b"):
+            with self.subTest(name=name):
+                rc, _ = self.env.ubus("uqmid", "add_modem", {"name": name, "device": dev.path})
+                self.assertEqual(rc, UBUS_STATUS_INVALID_ARGUMENT)
+        rc, _ = self.env.ubus("uqmid", "add_modem", {"name": "wwan-0_x", "device": dev.path})
+        self.assertEqual(rc, 0)
+        # the same name again
+        rc, _ = self.env.ubus("uqmid", "add_modem", {"name": "wwan-0_x", "device": dev.path})
+        self.assertEqual(rc, UBUS_STATUS_INVALID_ARGUMENT)
+        rc, _ = self.env.ubus("uqmid.modem.wwan-0_x", "dump")
+        self.assertEqual(rc, 0)
 
     def test_device_removed_and_back(self):
         dev = self.start()
