@@ -15,10 +15,19 @@
  * Lesser General Public License for more details.
  */
 
+/*
+ * LOC is built only once data/qmi-service-loc.json is there (QMI_HAVE_LOC,
+ * CMakeLists.txt). Each entry ends in a comma, so commands.h lists these
+ * without one and the list stays valid when they are left out.
+ */
+#ifdef QMI_HAVE_LOC
 #define __uqmi_loc_commands \
 	__uqmi_command(loc_interval_ms, interval-ms, required, CMD_TYPE_OPTION), \
 	__uqmi_command(loc_start, loc-start, no, QMI_SERVICE_LOC), \
-	__uqmi_command(loc_stop, loc-stop, no, QMI_SERVICE_LOC)
+	__uqmi_command(loc_stop, loc-stop, no, QMI_SERVICE_LOC),
+#else
+#define __uqmi_loc_commands
+#endif
 
 #define loc_helptext \
 		"  --loc-start:                      Start GNSS; NMEA arrives as the uqmid nmea event\n" \

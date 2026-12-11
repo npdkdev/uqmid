@@ -21,6 +21,11 @@
  * Lesser General Public License for more details.
  */
 
+#include "loc.h"
+
+/* built once data/qmi-service-loc.json is there (QMI_HAVE_LOC) */
+#ifdef QMI_HAVE_LOC
+
 #include <string.h>
 
 #include <libubox/blobmsg.h>
@@ -30,8 +35,6 @@
 #include "modem.h"
 #include "services.h"
 #include "ubus.h"
-
-#include "loc.h"
 
 #define QMI_LOC_IND_NMEA 0x0026
 
@@ -76,3 +79,5 @@ void uqmid_loc_attach(void)
 		uqmi_service_register_indication(loc, QMI_LOC_IND_NMEA, loc_nmea_ind_cb, NULL);
 	}
 }
+
+#endif /* QMI_HAVE_LOC */

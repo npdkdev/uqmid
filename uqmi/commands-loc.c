@@ -20,6 +20,9 @@
  * Lesser General Public License for more details.
  */
 
+/* built once data/qmi-service-loc.json is there, see commands-loc.h */
+#ifdef QMI_HAVE_LOC
+
 #include <stdlib.h>
 
 #include "qmi-message.h"
@@ -141,3 +144,5 @@ cmd_loc_stop_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_ms
 	qmi_set_loc_stop_request(msg, &sreq);
 	return QMI_CMD_REQUEST;
 }
+
+#endif /* QMI_HAVE_LOC */
