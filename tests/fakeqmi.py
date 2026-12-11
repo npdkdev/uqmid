@@ -33,7 +33,16 @@ per line, e.g. {"cmd": "vanish"}; every command gets one JSON line back.
   {"cmd": "vanish"}                     close the device and remove the path
   {"cmd": "appear"}                     publish a new device at the path
   {"cmd": "cids"}                       -> {"cids": {"<svc>": [cids]}}
+  {"cmd": "modem"}                      -> {"opmode": n, "sessions": {...}}
+  {"cmd": "drop_session"}               end every data session, as the network
+                                        would, and send the indication
   {"cmd": "quit"}
+
+Built-in answers keep the state that changes, for requests no fixture
+answers: DMS get/set operating mode (starts in low power), WDS set client
+IP family, start/stop network and packet service status. A started session
+sends the WDS packet service status indication to its client. A fixture
+entry with "ip_family" only answers WDS clients set to that family.
 
 Only the Python standard library is used.
 """
@@ -67,6 +76,22 @@ SVC_FLAG_RESPONSE = 0x02
 SVC_FLAG_INDICATION = 0x04
 
 QMI_ERR_INVALID_CLIENT_ID = 0x0004
+QMI_ERR_INVALID_HANDLE = 0x0009
+QMI_ERR_CALL_FAILED = 0x000e
+QMI_ERR_NO_EFFECT = 0x001a
+
+SVC_WDS = 0x01
+SVC_DMS = 0x02
+DMS_GET_OPERATING_MODE = 0x002d
+DMS_SET_OPERATING_MODE = 0x002e
+DMS_OPMODE_ONLINE = 0
+DMS_OPMODE_LOW_POWER = 1
+WDS_START_NETWORK = 0x0020
+WDS_STOP_NETWORK = 0x0021
+WDS_GET_PACKET_SERVICE_STATUS = 0x0022
+WDS_SET_IP_FAMILY = 0x004d
+WDS_PACKET_CONNECTED = 2
+WDS_PACKET_DISCONNECTED = 1
 QMI_ERR_NOT_SUPPORTED = 0x005e
 
 # service, major, minor reported by CTL get version info by default
@@ -125,6 +150,7 @@ class Fixtures:
             "error": to_int(entry.get("error", 0)),
             "tlvs": [[to_int(t), v] for t, v in entry.get("tlvs", [])],
             "match": entry.get("match"),
+            "ip_family": entry.get("ip_family"),
         }
         if entry.get("replace", False):
             self.replies[key] = [reply]
@@ -139,11 +165,14 @@ class Fixtures:
         for entry in data.get("replies", []):
             self.add(entry)
 
-    def lookup(self, service, message, req_tlvs):
+    def lookup(self, service, message, req_tlvs, ip_family=None):
         replies = self.replies.get((service, message))
         if not replies:
             return None
-        candidates = [r for r in replies if self._matches(r, req_tlvs)]
+        candidates = [r for r in replies if self._matches(r, req_tlvs)
+                      and r.get("ip_family") in (None, ip_family)]
+        # an entry for this family wins over one for any family
+        candidates.sort(key=lambda r: r.get("ip_family") is None)
         if not candidates:
             return None
         reply = candidates[0]
@@ -185,6 +214,11 @@ class FakeDevice:
         self.pending = []  # (due, bytes)
         self.cids = {}
         self.next_cid = {}
+        # built-in modem state
+        self.opmode = DMS_OPMODE_LOW_POWER
+        self.families = {}   # wds client -> ip family
+        self.sessions = {}   # packet data handle -> wds client
+        self.next_handle = 0x10000001
         self.appear()
 
     # --- device node -----------------------------------------------------
@@ -206,6 +240,10 @@ class FakeDevice:
         self.rxbuf = b""
         self.pending = []
         self.cids = {}
+        # a device that appears again is a modem that started over
+        self.opmode = DMS_OPMODE_LOW_POWER
+        self.families = {}
+        self.sessions = {}
         self.debug("appeared at %s -> %s" % (self.path, slave_name))
 
     def vanish(self):
@@ -334,7 +372,10 @@ class FakeDevice:
     def handle_ctl(self, client, tid, message, tlvs):
         req = {t: bytes.fromhex(v) for t, v in tlvs}
         if message == CTL_SYNC:
+            # every client is released, and with it its data session
             self.cids = {}
+            self.families = {}
+            self.sessions = {}
             self.reply(0, client, tid, message, 0, 0, [], ctl=True)
         elif message == CTL_GET_VERSION_INFO:
             body = struct.pack("<B", len(self.fixtures.versions))
@@ -357,6 +398,10 @@ class FakeDevice:
             svc, cid = data[0], data[1]
             if cid in self.cids.get(svc, []):
                 self.cids[svc].remove(cid)
+                if svc == SVC_WDS:
+                    self.families.pop(cid, None)
+                    for h in [h for h, c in self.sessions.items() if c == cid]:
+                        del self.sessions[h]
                 self.reply(0, client, tid, message, 0, 0, [[0x01, data.hex()]], ctl=True)
             else:
                 self.reply(0, client, tid, message, 1, QMI_ERR_INVALID_CLIENT_ID,
@@ -375,12 +420,78 @@ class FakeDevice:
         if client not in self.cids.get(service, []):
             self.reply(service, client, tid, message, 1, QMI_ERR_INVALID_CLIENT_ID, [])
             return
-        fixture = self.fixtures.lookup(service, message, tlvs)
+        family = self.families.get(client, 4) if service == SVC_WDS else None
+        fixture = self.fixtures.lookup(service, message, tlvs, family)
         if fixture is None:
-            self.reply(service, client, tid, message, 1, QMI_ERR_NOT_SUPPORTED, [])
+            if not self.builtin(service, client, tid, message, tlvs):
+                self.reply(service, client, tid, message, 1, QMI_ERR_NOT_SUPPORTED, [])
             return
         self.reply(service, client, tid, message, fixture["result"], fixture["error"],
                    fixture["tlvs"])
+
+    # --- built-in answers ------------------------------------------------
+    def builtin(self, service, client, tid, message, tlvs):
+        req = {t: bytes.fromhex(v) for t, v in tlvs}
+        ok = lambda out=(): self.reply(service, client, tid, message, 0, 0, list(out))
+        fail = lambda err, out=(): self.reply(service, client, tid, message, 1, err, list(out))
+
+        if service == SVC_DMS and message == DMS_GET_OPERATING_MODE:
+            ok([[0x01, bytes([self.opmode]).hex()]])
+        elif service == SVC_DMS and message == DMS_SET_OPERATING_MODE:
+            mode = req.get(0x01, b"\x01")[0]
+            if mode == self.opmode:
+                fail(QMI_ERR_NO_EFFECT)
+                return True
+            self.opmode = mode
+            if mode != DMS_OPMODE_ONLINE:
+                self.end_sessions()
+            ok()
+        elif service == SVC_WDS and message == WDS_SET_IP_FAMILY:
+            self.families[client] = req.get(0x01, b"\x04")[0]
+            ok()
+        elif service == SVC_WDS and message == WDS_START_NETWORK:
+            if self.opmode != DMS_OPMODE_ONLINE:
+                fail(QMI_ERR_CALL_FAILED, [[0x10, struct.pack("<H", 1).hex()]])
+            elif client in self.sessions.values():
+                fail(QMI_ERR_NO_EFFECT)
+            else:
+                handle = self.next_handle
+                self.next_handle += 1
+                self.sessions[handle] = client
+                ok([[0x01, struct.pack("<I", handle).hex()]])
+                self.packet_status(client, WDS_PACKET_CONNECTED)
+        elif service == SVC_WDS and message == WDS_STOP_NETWORK:
+            handle = struct.unpack("<I", req.get(0x01, b"\0\0\0\0"))[0]
+            if handle == 0xffffffff:
+                # "disable autoconnect": stops what this client started
+                handle = next((h for h, c in self.sessions.items() if c == client), None)
+                if handle is None:
+                    fail(QMI_ERR_NO_EFFECT)
+                    return True
+            if handle not in self.sessions:
+                fail(QMI_ERR_INVALID_HANDLE)
+                return True
+            del self.sessions[handle]
+            ok()
+            self.packet_status(client, WDS_PACKET_DISCONNECTED)
+        elif service == SVC_WDS and message == WDS_GET_PACKET_SERVICE_STATUS:
+            up = client in self.sessions.values()
+            ok([[0x01, bytes([WDS_PACKET_CONNECTED if up else WDS_PACKET_DISCONNECTED]).hex()]])
+        else:
+            return False
+        return True
+
+    def packet_status(self, client, status, end_reason=None):
+        tlvs = [[0x01, bytes([status, 0]).hex()],
+                [0x12, bytes([self.families.get(client, 4)]).hex()]]
+        if end_reason is not None:
+            tlvs.append([0x10, struct.pack("<H", end_reason).hex()])
+        self.indicate(SVC_WDS, WDS_GET_PACKET_SERVICE_STATUS, tlvs, client)
+
+    def end_sessions(self, end_reason=None):
+        for handle, client in list(self.sessions.items()):
+            del self.sessions[handle]
+            self.packet_status(client, WDS_PACKET_DISCONNECTED, end_reason)
 
     def indicate(self, service, message, tlvs, client=0xff):
         payload = tlv_bytes(tlvs)
@@ -423,6 +534,12 @@ class FakeDevice:
             self.vanish()
         elif cmd == "appear":
             self.appear()
+        elif cmd == "modem":
+            return {"opmode": self.opmode,
+                    "sessions": {str(h): c for h, c in self.sessions.items()},
+                    "families": {str(c): f for c, f in self.families.items()}}
+        elif cmd == "drop_session":
+            self.end_sessions(end_reason=to_int(req.get("reason", 2)))
         elif cmd == "cids":
             return {"cids": {str(k): v for k, v in self.cids.items()}}
         elif cmd == "quit":
