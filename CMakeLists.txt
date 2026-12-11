@@ -40,9 +40,20 @@ IF(DEBUG)
   ADD_DEFINITIONS(-DDEBUG -g3)
 ENDIF()
 
+SET(qmi_services ctl dms nas pds wds wms wda uim)
+# Phase 4 services come in once their data file does, so each branch can
+# be built and merged alone. QMI_HAVE_<SERVICE> tells the code.
+FOREACH(service loc sar tmd)
+	IF(EXISTS ${CMAKE_SOURCE_DIR}/data/qmi-service-${service}.json)
+		LIST(APPEND qmi_services ${service})
+		STRING(TOUPPER ${service} SERVICE)
+		ADD_DEFINITIONS(-DQMI_HAVE_${SERVICE})
+	ENDIF()
+ENDFOREACH()
+
 SET(service_headers)
 SET(service_sources)
-FOREACH(service ctl dms nas pds wds wms wda uim)
+FOREACH(service ${qmi_services})
 	ADD_CUSTOM_COMMAND(
 		OUTPUT  qmi-message-${service}.h
 		COMMAND ${CMAKE_SOURCE_DIR}/data/gen-header.pl ${service}_ ${CMAKE_SOURCE_DIR}/data/qmi-service-${service}.json > qmi-message-${service}.h

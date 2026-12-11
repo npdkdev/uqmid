@@ -18,13 +18,16 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FILES = ["commands.h", "commands-wds.h", "commands-dms.h", "commands-nas.h",
-         "commands-wms.h", "commands-wda.h", "commands-uim.h"]
+         "commands-wms.h", "commands-wda.h", "commands-uim.h",
+         # phase 4 services; read once their branch adds the file
+         "commands-loc.h", "commands-sar.h", "commands-tmd.h"]
 RX = re.compile(r"__uqmi_command\((\w+),\s*([\w-]+),\s*(\w+),\s*(\w+)\)")
 
 SERVICES = {"QMI_SERVICE_CTL": "ctl", "QMI_SERVICE_WDS": "wds",
             "QMI_SERVICE_DMS": "dms", "QMI_SERVICE_NAS": "nas",
             "QMI_SERVICE_WMS": "wms", "QMI_SERVICE_WDA": "wda",
-            "QMI_SERVICE_UIM": "uim"}
+            "QMI_SERVICE_UIM": "uim", "QMI_SERVICE_LOC": "loc",
+            "QMI_SERVICE_SAR": "sar", "QMI_SERVICE_TMD": "tmd"}
 
 # Commands that touch the data session uqmid owns. They are not exported
 # as ubus methods and the uqmi client refuses them (docs/ubus-api.md).
@@ -43,7 +46,10 @@ OPTION_SERVICE = {"set_client_id": "ctl"}
 def commands(root=ROOT):
     out = []
     for f in FILES:
-        with open(os.path.join(root, "uqmi", f)) as fh:
+        path = os.path.join(root, "uqmi", f)
+        if not os.path.exists(path):
+            continue
+        with open(path) as fh:
             text = fh.read()
         for name, opt, arg, typ in RX.findall(text):
             if name == "_name":
