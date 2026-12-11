@@ -299,6 +299,12 @@ On `phase3-base` since the workers started:
 - 0138d94: LOC, SAR and TMD come in when their data file does (see rule
   2 in `docs/phase3-parallel.md`), asked for by the loc and tmd workers.
 
+Merged part branches:
+
+| Branch | What | Tests | Stripped uqmid aarch64 / mipsel |
+|---|---|---|---|
+| `phase4-uim` | `uim_read_transparent` with `--uim-file-path` | 307 OK | 201013 / 200200 (+16 / +32) |
+
 ## What phases 3 to 6 need
 
 - Phase 3: `uqmi` built as a ubus client of uqmid (no `uqmi/dev.c`), the
