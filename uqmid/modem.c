@@ -47,6 +47,7 @@
 #include "modem_fsm.h"
 #include "modem_tx.h"
 #include "osmocom/fsm.h"
+#include "osmocom/utils.h"
 #include "ubus.h"
 #include "logging.h"
 #include "utils.h"
@@ -141,8 +142,15 @@ uqmid_modem_close(struct modem *modem)
 int
 uqmid_modem_add(const char *name, const char *device, bool qmi_over_mbim)
 {
-	struct modem *modem = uqmid_modem_find_by_name(name);
+	struct modem *modem;
 	int ret;
+
+	/* the name becomes part of the ubus object and of the state machine
+	 * ids: printable, no blanks or punctuation such as . or / */
+	if (!*name || strlen(name) > UQMID_MODEM_NAME_MAX || !osmo_identifier_valid(name))
+		return -EINVAL;
+
+	modem = uqmid_modem_find_by_name(name);
 	if (modem)
 		return -EALREADY;
 
@@ -163,7 +171,13 @@ uqmid_modem_add(const char *name, const char *device, bool qmi_over_mbim)
 	modem->config.pdp_type = QMI_WDS_PDP_TYPE_IPV4;
 
 	modem->fi = modem_fsm_alloc(modem);
-	modem->sim.fi = sim_fsm_alloc(modem);
+	modem->sim.fi = modem->fi ? sim_fsm_alloc(modem) : NULL;
+	if (!modem->sim.fi) {
+		if (modem->fi)
+			osmo_fsm_inst_free(modem->fi);
+		uqmid_ubus_modem_destroy(modem);
+		goto err;
+	}
 	list_add(&modem->list, &uqmid_modems);
 	modem_fsm_start(modem);
 

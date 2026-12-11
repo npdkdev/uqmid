@@ -69,7 +69,10 @@ MBIM, is not supported yet and returns `NOT_SUPPORTED`).
 ubus call uqmid add_modem '{"name": "wwan", "device": "/dev/cdc-wdm0"}'
 ```
 Reply: none, status 0. Status `INVALID_ARGUMENT` when a modem with that
-name exists or an argument is missing.
+name exists, an argument is missing, or the name is not 1 to 64
+printable characters without blanks and without any of
+`. , {}[]()<>|~\^`'"?=;/+*&%$#!` (it becomes part of the ubus object
+name). Status `UNKNOWN_ERROR` when the device cannot be opened.
 
 ### `remove_modem`
 

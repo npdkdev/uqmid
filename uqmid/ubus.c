@@ -171,6 +171,8 @@ static int add_modem(struct ubus_context *ctx, struct ubus_object *obj, struct u
 	}
 
 	ret = uqmid_modem_add(name, device, qmi_over_mbim);
+	if (ret == -EINVAL || ret == -EALREADY)
+		return UBUS_STATUS_INVALID_ARGUMENT;
 	if (ret)
 		return UBUS_STATUS_UNKNOWN_ERROR;
 

@@ -100,6 +100,9 @@ struct wwan_conf {
 };
 
 
+/* the longest modem name add_modem takes */
+#define UQMID_MODEM_NAME_MAX 64
+
 struct modem {
 	char *name;
 	/*! path to the device. /dev/cdc-wdm */
