@@ -1,0 +1,11 @@
+{
+  "replies": [
+    {
+      "service": 5,
+      "message": 32,
+      "result": 1,
+      "error": 56,
+      "tlvs": [[19, "01"]]
+    }
+  ]
+}
