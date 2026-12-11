@@ -1,0 +1,109 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  native:
+    name: native x86_64, tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake libjson-c-dev libtalloc-dev perl python3
+
+      - name: Cache libubox and ubus
+        uses: actions/cache@v4
+        with:
+          path: .deps/install
+          key: deps-${{ runner.os }}-${{ hashFiles('scripts/build-deps.sh') }}
+
+      - name: Build libubox and ubus
+        run: |
+          [ -x .deps/install/sbin/ubusd ] || scripts/build-deps.sh
+
+      - name: Build uqmi and uqmid
+        run: |
+          P=$PWD/.deps/install
+          cmake -S . -B build -DBUILD_UQMID=ON -DCMAKE_PREFIX_PATH=$P \
+            -DCMAKE_EXE_LINKER_FLAGS="-Wl,-rpath,$P/lib"
+          cmake --build build -j"$(nproc)"
+
+      - name: Build upstream uqmi reference
+        run: tests/build-reference.sh
+
+      - name: Run tests
+        env:
+          UQMID_REQUIRE_ALL: "1"
+        run: python3 -m unittest discover -s tests -v
+
+  resource:
+    name: idle memory, 10 minutes
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake libjson-c-dev libtalloc-dev perl python3
+
+      - name: Cache libubox and ubus
+        uses: actions/cache@v4
+        with:
+          path: .deps/install
+          key: deps-${{ runner.os }}-${{ hashFiles('scripts/build-deps.sh') }}
+
+      - name: Build libubox and ubus
+        run: |
+          [ -x .deps/install/sbin/ubusd ] || scripts/build-deps.sh
+
+      - name: Build uqmid
+        run: |
+          P=$PWD/.deps/install
+          cmake -S . -B build -DBUILD_UQMID=ON -DCMAKE_PREFIX_PATH=$P \
+            -DCMAKE_EXE_LINKER_FLAGS="-Wl,-rpath,$P/lib"
+          cmake --build build -j"$(nproc)"
+
+      - name: Idle for 10 minutes and check memory
+        env:
+          UQMID_REQUIRE_ALL: "1"
+          UQMID_IDLE_SECONDS: "600"
+        run: python3 -m unittest discover -s tests -p test_budget.py -v
+
+  openwrt:
+    name: OpenWrt SDK ${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+          - aarch64_generic-openwrt-24.10
+          - mipsel_24kc-openwrt-24.10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build package
+        uses: openwrt/gh-action-sdk@main
+        env:
+          ARCH: ${{ matrix.arch }}
+          FEEDNAME: uqmid
+          PACKAGES: uqmid
+          V: s
+
+      - name: Check the size of uqmid
+        run: scripts/check-package-size.sh uqmid usr/sbin/uqmid 307200 bin
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: uqmid-${{ matrix.arch }}
+          path: |
+            bin/packages/*/uqmid/
+            logs/
