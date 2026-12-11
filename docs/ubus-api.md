@@ -101,7 +101,7 @@ Kept from upstream uqmid. No arguments, no reply.
 | `unconfigured` | just added, before the device is opened |
 | `resync` | CTL sync after open, after a device came back or after requests timed out |
 | `get_version`, `get_model` | reading device information |
-| `poweroff` | waiting for `configure` |
+| `poweroff` | radio off, waiting for `configure` and `up` |
 | `wait_uim` | waiting for the SIM |
 | `configure_modem`, `configure_kernel` | setting data format |
 | `poweron`, `netsearch` | radio on, waiting for registration |
@@ -150,8 +150,9 @@ The names are the UCI options of `proto qmi`.
 ```
 ubus call uqmid.modem.wwan configure '{"apn": "internet.example", "pdptype": "ipv4v6"}'
 ```
-Reply: none. Calling `configure` while the session is up does not drop it;
-the new values apply at the next `up`.
+Reply: none. `configure` only stores the values: it does not power the
+radio on or start a session. Calling it while the session is up does not
+drop it; the new values apply at the next `up`.
 
 ### `up`, `down`
 
@@ -163,7 +164,15 @@ reported by `status` and the `state` and `packet_service` events.
 ```
 ubus call uqmid.modem.wwan up
 ```
-Reply: none, or `CONNECTION_FAILED` when the modem is `gone`.
+Reply: none. `up` fails with `INVALID_ARGUMENT` before the first
+`configure` and with `CONNECTION_FAILED` while the modem is `gone`. `down`
+always succeeds; it also cancels a pending reconnect.
+
+`up` is remembered: when the session cannot start or the network drops it,
+uqmid starts it again after 1, 2, 4, ... seconds (at most 64) while
+`autoconnect` is true. With `autoconnect` false the modem stays
+`registered` with `last_error` set (`"Connection lost"` after a drop) until
+the next `up`.
 
 ### `status`
 
@@ -535,7 +544,7 @@ Sent with `ubus send` as `uqmid.modem.<name>.<event>`. Every event has
 | `state` | modem state changes, including `gone` and `unresponsive` | `state`, `previous`, `reason` |
 | `sim` | SIM state changes | `state` (`ready`, `pin_required`, `puk_required`, `absent`, `error`), `pin_retries`, `puk_retries` |
 | `serving_system` | NAS serving system indication | same fields as `nas_get_serving_system` |
-| `packet_service` | WDS packet service status indication | `connected` (bool), `family` (`ipv4`/`ipv6`), `reason` |
+| `packet_service` | WDS packet service status indication | `name`, `connected` (bool), `family` (`ipv4`/`ipv6`), `reason` (QMI call end reason number, 0 when connected) |
 | `signal` | NAS signal indication (subscription) | same fields as `nas_get_signal_info` |
 | `sms_new` | WMS event report (subscription) | `storage`, `index` |
 | `nmea` | LOC NMEA indication (subscription) | `sentence` |
