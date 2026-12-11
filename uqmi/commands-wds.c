@@ -66,14 +66,14 @@ struct uqmi_wds_profile_identifier {
 	uint32_t index;
 };
 
-static struct qmi_wds_start_network_request wds_sn_req = {
+static struct qmi_wds_start_network_request wds_sn_req UQMI_CMD_STATE = {
 	QMI_INIT(authentication_preference,
 	         QMI_WDS_AUTHENTICATION_PAP | QMI_WDS_AUTHENTICATION_CHAP),
 };
 
-static struct qmi_wds_stop_network_request wds_stn_req;
+static struct qmi_wds_stop_network_request wds_stn_req UQMI_CMD_STATE;
 
-static struct qmi_wds_modify_profile_request wds_mp_req = {
+static struct qmi_wds_modify_profile_request wds_mp_req UQMI_CMD_STATE = {
 	QMI_INIT_SEQUENCE(profile_identifier,
 		.profile_type = QMI_WDS_PROFILE_TYPE_3GPP,
 		.profile_index = 1,
@@ -81,7 +81,7 @@ static struct qmi_wds_modify_profile_request wds_mp_req = {
 	QMI_INIT(apn_disabled_flag, false),
 };
 
-static struct qmi_wds_create_profile_request wds_cp_req = {
+static struct qmi_wds_create_profile_request wds_cp_req UQMI_CMD_STATE = {
 	QMI_INIT(profile_type,QMI_WDS_PROFILE_TYPE_3GPP),
 	QMI_INIT(apn_disabled_flag, false),
 };
@@ -458,7 +458,7 @@ cmd_wds_set_ip_family_prepare(struct qmi_dev *qmi, struct qmi_request *req, stru
 static struct {
 	uint32_t type;
 	uint32_t iface;
-} wds_endpoint_info;
+} wds_endpoint_info UQMI_CMD_STATE;
 
 #define cmd_wds_bind_mux_cb no_cb
 

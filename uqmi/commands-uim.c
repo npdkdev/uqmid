@@ -21,10 +21,10 @@
 
 #include "qmi-message.h"
 
-static int uim_slot = 0;
-static int channel_id = -1;
-static uint8_t aid[16];
-static uint8_t apdu[1024];
+static int uim_slot UQMI_CMD_STATE = 0;
+static int channel_id UQMI_CMD_STATE = -1;
+static uint8_t aid[16] UQMI_CMD_STATE;
+static uint8_t apdu[1024] UQMI_CMD_STATE;
 
 #define cmd_uim_verify_pin1_cb no_cb
 static enum qmi_cmd_result

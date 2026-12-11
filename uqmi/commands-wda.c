@@ -51,7 +51,7 @@ static struct {
 	uint32_t max_datagrams_ul;
 	QmiWdaDataAggregationProtocol aggregation_protocol_ul;
 	int8_t flow_control;
-} wda_aggregation_info = {
+} wda_aggregation_info UQMI_CMD_STATE = {
 	.max_size_dl = 0,
 	.max_datagrams_dl = 0,
 	.aggregation_protocol_dl = QMI_WDA_DATA_AGGREGATION_PROTOCOL_DISABLED,

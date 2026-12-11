@@ -29,12 +29,12 @@
  * indicates that the modem is not connected. */
 #define _5GNR_NOT_CONNECTED_VALUE	-32768
 
-static struct qmi_nas_get_tx_rx_info_request tx_rx_req;
-static struct qmi_nas_set_system_selection_preference_request sel_req;
+static struct qmi_nas_get_tx_rx_info_request tx_rx_req UQMI_CMD_STATE;
+static struct qmi_nas_set_system_selection_preference_request sel_req UQMI_CMD_STATE;
 static struct	{
 	bool mcc_is_set;
 	bool mnc_is_set;
-} plmn_code_flag;
+} plmn_code_flag UQMI_CMD_STATE;
 
 static void
 print_earfcn_info(uint32_t earfcn)
@@ -139,7 +139,7 @@ cmd_nas_do_set_system_selection_prepare(struct qmi_dev *qmi, struct qmi_request 
 static enum qmi_cmd_result
 do_sel_network(void)
 {
-	static bool use_sel_req = false;
+	static bool use_sel_req UQMI_CMD_STATE = false;
 
 	if (!use_sel_req) {
 		use_sel_req = true;
@@ -286,7 +286,7 @@ cmd_nas_set_plmn_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qm
 static enum qmi_cmd_result
 cmd_nas_initiate_network_register_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg, char *arg)
 {
-	static struct qmi_nas_initiate_network_register_request register_req = {
+	static struct qmi_nas_initiate_network_register_request register_req UQMI_CMD_STATE = {
 		QMI_INIT(action, QMI_NAS_NETWORK_REGISTER_TYPE_AUTOMATIC)
 	};
 
@@ -1129,7 +1129,7 @@ cmd_nas_get_plmn_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qm
 static void
 cmd_nas_network_scan_cb(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg)
 {
-	static struct qmi_nas_network_scan_response res;
+	static struct qmi_nas_network_scan_response res UQMI_CMD_STATE;
 	const char *network_status[] = {
 		"current_serving",
 		"available",

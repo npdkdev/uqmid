@@ -42,6 +42,14 @@ enum {
 	CMD_TYPE_OPTION = -1,
 };
 
+/*
+ * Every variable of the command handlers that a step may change (option
+ * values, request templates) goes in this section. uqmi runs once and exits;
+ * uqmid runs many command lines in one process and restores the section to
+ * its start values before each run (uqmid/cmd_table.c).
+ */
+#define UQMI_CMD_STATE __attribute__((section("uqmi_cmd_state")))
+
 struct uqmi_cmd_handler {
 	const char *name;
 	int type;

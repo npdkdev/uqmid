@@ -24,17 +24,17 @@
 #define MIN(a,b) (((a)<(b))?(a):(b))
 #define CEILDIV(x,y) (((x) + (y) - 1) / (y))
 
-static struct qmi_wms_list_messages_request lmreq = {
+static struct qmi_wms_list_messages_request lmreq UQMI_CMD_STATE = {
 	QMI_INIT(storage_type, QMI_WMS_STORAGE_TYPE_UIM),
 	QMI_INIT(message_tag, QMI_WMS_MESSAGE_TAG_TYPE_MT_NOT_READ),
 };
 
-static struct qmi_wms_delete_request dmreq = {
+static struct qmi_wms_delete_request dmreq UQMI_CMD_STATE = {
 	QMI_INIT(memory_storage, QMI_WMS_STORAGE_TYPE_UIM),
 	QMI_INIT(message_mode, QMI_WMS_MESSAGE_MODE_GSM_WCDMA),
 };
 
-static struct qmi_wms_raw_read_request gmreq = {
+static struct qmi_wms_raw_read_request gmreq UQMI_CMD_STATE = {
 	QMI_INIT_SEQUENCE(message_memory_storage_id,
 		.storage_type = QMI_WMS_STORAGE_TYPE_UIM,
 	),
@@ -506,7 +506,7 @@ static struct {
 	const char *smsc;
 	const char *target;
 	bool flash;
-} _send;
+} _send UQMI_CMD_STATE;
 
 
 #define cmd_wms_send_message_smsc_cb no_cb
@@ -639,8 +639,8 @@ pdu_encode_data(unsigned char *dest, const char *str)
 static enum qmi_cmd_result
 cmd_wms_send_message_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg, char *arg)
 {
-	static unsigned char buf[512];
-	static struct qmi_wms_raw_send_request mreq = {
+	static unsigned char buf[512] UQMI_CMD_STATE;
+	static struct qmi_wms_raw_send_request mreq UQMI_CMD_STATE = {
 		QMI_INIT_SEQUENCE(raw_message_data,
 			.format = QMI_WMS_MESSAGE_FORMAT_GSM_WCDMA_POINT_TO_POINT,
 			.raw_data = buf,
