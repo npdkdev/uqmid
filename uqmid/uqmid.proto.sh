@@ -147,6 +147,7 @@ uqmid_timeout_error() {
 uqmid_failed_error() {
 	case "$last_error" in
 	*[Rr]egistration*) echo NETWORK_REGISTRATION_FAILED ;;
+	*PLMN*) echo PLMN_FAILED ;;
 	*"network interface"*|*"data format"*|*MTU*) echo NO_IFACE ;;
 	*) echo CALL_FAILED ;;
 	esac
@@ -173,7 +174,6 @@ uqmid_setup() {
 	[ -n "$metric" ] || metric=0
 	[ -n "$autoconnect" ] || autoconnect=1
 	[ -n "$roaming" ] || roaming=1
-	[ "$plmn" = 0 ] && plmn=
 	[ -n "$ctl_device" ] && device=$ctl_device
 
 	[ -n "$device" ] || {
@@ -259,7 +259,8 @@ uqmid_setup() {
 	json_add_string profile "$profile"
 	json_add_string v6profile "$v6profile"
 	json_add_string modes "$modes"
-	json_add_string plmn "$plmn"
+	# plmn: "0" is automatic; not set, the selection stays (as qmi.sh)
+	[ -n "$plmn" ] && json_add_string plmn "$plmn"
 	json_add_int timeout "$timeout"
 	json_add_boolean roaming "$roaming"
 	json_add_boolean autoconnect "$autoconnect"

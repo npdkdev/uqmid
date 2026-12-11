@@ -37,7 +37,7 @@ names and types; `uqmid` adds two.
 | `pdptype` | `ip` | `pdptype` | `ip` (sent as `ipv4`), `ipv6`, `ipv4v6`; any case |
 | `profile`, `v6profile` | `""` | `profile`, `v6profile` | sent as strings |
 | `modes` | `""` | `modes` | |
-| `plmn` | `""` | `plmn` | `0` is sent as `""` (automatic) |
+| `plmn` | - | `plmn` | `0` is automatic; sent only when set, so without it the selection stays, as `qmi.sh` |
 | `timeout` | `10` | `timeout` (int) | also sets how long setup waits, below |
 | `autoconnect` | `1` | `autoconnect` (bool) | |
 | `roaming` (uqmid only) | `1` | `roaming` (bool) | |
@@ -47,9 +47,12 @@ names and types; `uqmid` adds two.
 | `dhcpv6` | `0` | - | IPv6: `1` adds a `<interface>_6` DHCPv6 interface, else uqmid's addresses |
 | `sourcefilter`, `delegate`, `ip4table`, `ip6table`, `defaultroute`, `peerdns`, `metric` | as `qmi.sh` | - | on the dynamic interfaces and routes, as `qmi.sh` |
 
-Every string option is sent on every setup, an unset one as `""`, so an
-option removed from the config is cleared in uqmid (`configure` keeps a
-missing argument). The values go through jshn, so quotes and backslashes
+Every string option but `plmn` is sent on every setup, an unset one as
+`""`, so an option removed from the config is cleared in uqmid (`configure`
+keeps a missing argument). uqmid refuses a value of the wrong form (an APN
+over 100 bytes, a username or password over 255 bytes, an unknown `auth` or
+`modes` word, a profile outside 1 to 255, a `plmn` that is not 0 or 5 or 6
+digits); setup then fails with `CONFIGURE_FAILED`. The values go through jshn, so quotes and backslashes
 in an APN or password reach uqmid as they are.
 
 ## Setup
@@ -88,11 +91,15 @@ Teardown calls `down` on the modem and leaves it in uqmid, so other users
 | `PUK_NEEDED` | the SIM wants the PUK and `puk` is not set (or still wants it at the end) | yes |
 | `SIM_ILLEGAL_STATE` | the SIM is absent or in error at the end | yes |
 | `SIM_NOT_INITIALIZED` | still waiting for the SIM at the end, for no known reason | yes |
-| `NETWORK_REGISTRATION_FAILED` | not registered at the end, or the modem `failed` on registration | no |
+| `NETWORK_REGISTRATION_FAILED` | not registered at the end, or the modem `failed` on registration (uqmid's `timeout`, counted from `up`) | no |
+| `PLMN_FAILED` | the modem `failed` setting the PLMN | no |
 | `MODEM_UNRESPONSIVE` | the modem was still in `resync`, `unresponsive` or reading its information at the end (new) | no |
 | `CALL_FAILED` | registered but no session at the end, or the modem `failed` for another reason | no |
 
-"At the end" means when the time in step 5 runs out.
+"At the end" means when the time in step 5 runs out. uqmid itself gives up
+on registration after `timeout` seconds from `up` and goes `failed`, so the
+handler's own limit only catches a modem stuck elsewhere. An `ifup` after a
+failure calls `up` again, which starts the modem over.
 
 ## Differences to `qmi.sh`
 
@@ -105,8 +112,6 @@ Teardown calls `down` on the modem and leaves it in uqmid, so other users
 - `ipv4v6`: the interface comes up when one family is up (uqmid goes
   `live`); `last_error` in `status` names the family that did not start.
   `qmi.sh` failed the whole setup.
-- `plmn` unset and `plmn` 0 both mean automatic; `qmi.sh` left the modem's
-  PLMN alone when unset.
 - `mtu` is set by uqmid, not with `ip link`.
 - No `cid_4`, `pdh_4`, `cid_6`, `pdh_6` in the interface data: the session
   belongs to uqmid.

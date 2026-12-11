@@ -40,7 +40,7 @@ QMI_OPTIONS = [
 CONFIGURE_DEFAULTS = {
     "apn": "", "v6apn": "", "auth": "", "username": "", "password": "",
     "pin": "", "puk": "", "pdptype": "ipv4", "profile": "", "v6profile": "",
-    "modes": "", "plmn": "", "timeout": 10, "roaming": True, "autoconnect": True,
+    "modes": "", "timeout": 10, "roaming": True, "autoconnect": True,
 }
 
 
@@ -323,8 +323,13 @@ class QmiConfigs(Proto):
     def test_plmn_0_is_automatic(self):
         self.setup_ok(self.config(plmn="0", timeout="0"))
         args = self.configure_args()
-        self.assertEqual(args["plmn"], "")
+        self.assertEqual(args["plmn"], "0")
         self.assertEqual(args["timeout"], 0)
+
+    def test_plmn_not_set_is_not_sent(self):
+        # as qmi.sh: no plmn option leaves the network selection alone
+        self.setup_ok(self.config())
+        self.assertNotIn("plmn", self.configure_args())
 
     def test_values_are_passed_as_they_are(self):
         odd = "a'b\"c\\d $x `e` {f}"
