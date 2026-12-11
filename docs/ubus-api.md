@@ -625,7 +625,8 @@ per-command methods. Field names follow libqmi's names in snake case.
 | `uim_read_transparent` | `file_id` (int), `path` (hex), `uim_slot` | `{"data": "<hex>"}` |
 | `sar_get_state` | - | `{"state": <int>}` |
 | `sar_set_state` | `state` (int) | none |
-| `loc_start`, `loc_stop` | `interval_ms` for start | none; NMEA arrives as the `nmea` event |
+| `loc_start` | `interval_ms` (string, milliseconds between NMEA reports, 100 to 3600000, default `1000`) | none; NMEA arrives as the `nmea` event (see service note `loc`) |
+| `loc_stop` | - | none |
 | `tmd_get_devices` | - | `{"devices": ["<id>", ...]}` |
 | `tmd_get_level` | `device` (string) | `{"level": <int>, "mitigation": <int>}` |
 
@@ -644,7 +645,7 @@ Sent with `ubus send` as `uqmid.modem.<name>.<event>`. Every event has
 | `packet_service` | WDS packet service status indication | `name`, `connected` (bool), `family` (`ipv4`/`ipv6`), `reason` (QMI call end reason number, 0 when connected) |
 | `signal` | NAS signal indication (subscription) | same fields as `nas_get_signal_info` |
 | `sms_new` | WMS event report (subscription) | `storage`, `index` |
-| `nmea` | LOC NMEA indication (subscription) | `sentence` |
+| `nmea` | LOC NMEA indication, while LOC is started with `loc_start` (see service note `loc`) | `sentence` |
 
 `state`, `sim`, `serving_system` and `packet_service` are always sent. The
 others only while somebody is subscribed.
@@ -749,6 +750,64 @@ Fixed (no golden compare, upstream uqmi crashes or sends a broken message):
   has a one-byte length, so upstream uqmi sends a wrong length (and aborts
   when the message buffer overflows). uqmid answers `INVALID_ARGUMENT`,
   `{"error": "Invalid argument"}` (uqmi's own text) and sends nothing.
+
+### Service `loc`
+
+LOC (0x10) is the modem's GNSS receiver. uqmid has two methods for it,
+`loc_start` and `loc_stop`, which are also uqmi commands (`--loc-start`,
+`--loc-stop`; upstream uqmi had no LOC commands). Their messages come from
+libqmi's `qmi-service-loc.json` (see `data/README`); only the messages
+these methods use are imported.
+
+`loc_start` takes `interval_ms` (uqmi: `--interval-ms <ms>`), the time
+between two position reports, as a decimal string from 100 to 3600000,
+`1000` when left out. Anything else is refused before anything is sent:
+`INVALID_ARGUMENT`, `{"error": "Invalid interval (100-3600000 ms)"}`. It
+sends two requests:
+
+1. "Register Events" (0x0021): the event mask (TLV 0x01) with only the
+   NMEA bit (0x4) set;
+2. "Start" (0x0022): session id 1 (TLV 0x01), periodic fixes (TLV 0x10,
+   1), the minimum interval between position reports (TLV 0x13,
+   `interval_ms`).
+
+`loc_stop` sends "Register Events" with an empty mask, then "Stop"
+(0x0023) for session id 1. So the `nmea` events end even if the modem
+refuses the stop. Both reply with no data. A QMI error is a ubus error as
+for every per-command method, e.g. `{"error": "Not supported"}` from a
+modem without LOC.
+
+```
+ubus call uqmid.modem.wwan loc_start '{"interval_ms": "1000"}'
+ubus listen uqmid.modem.wwan.nmea
+{ "uqmid.modem.wwan.nmea": { "name": "wwan", "sentence": "$GPGGA,,,,,,0,,,,,,,,*66" } }
+ubus call uqmid.modem.wwan loc_stop
+```
+
+Which client: both commands run on uqmid's main LOC client, never on a
+client of the run (they are not in the list under Conventions, "Client
+state"). The modem sends NMEA indications to the client that registered
+for them, and a client of the run is released when the run ends, which
+would end the indications with it. uqmid's main LOC client stays, so the
+indications keep coming after `loc_start` has replied. There is one LOC
+session per modem: `loc_start` again changes the interval, and `loc_stop`
+from any caller stops it.
+
+The `nmea` event: uqmid listens for the NMEA indication (0x0026) on its
+main LOC client. Its NMEA string (TLV 0x01) may hold several sentences;
+each sentence becomes one event, in order, with `sentence` without its
+line end. Empty lines are skipped. The events follow what the modem sends:
+after `loc_stop` the modem no longer sends NMEA to uqmid's client.
+`subscribe_indications` does not take `nmea` yet; it is joined to LOC after
+phase 5 (docs/phase3-parallel.md).
+
+When the modem goes away, stops answering or is synced again, its client
+ids are gone and with them the LOC session: no more `nmea` events. uqmid
+does not start LOC again by itself; call `loc_start` once the modem is
+back (the `state` event says when).
+
+Tested against the fake device only (`tests/fake/loc.py`); the case for a
+real modem is in `docs/hardware-test.md` under phase 4, `phase4-loc`.
 
 ### Service `nas`
 
