@@ -285,6 +285,27 @@ install check waits for the phase 3 files. SAR and LOC need libqmi's
 JSON from gitlab.freedesktop.org, which this environment can't reach
 yet; the owner was asked to allow it.
 
+On `phase3-base` since the workers started:
+
+- 295dda2: the per-service method policy table had room for 7 services,
+  all used by phase 2; an 8th (SAR, LOC or TMD) would have made uqmid
+  fail at start. Now 15.
+- 11da6af: built without unwind tables (`-fno-asynchronous-unwind-tables
+  -fno-unwind-tables`). uqmid is plain C with no exceptions or
+  backtraces, so `.eh_frame` was never read. Stripped aarch64 uqmid (SDK
+  24.10.8): 266533 to 200997 bytes; mipsel stays 200168 (OpenWrt already
+  builds it that way); native 261192 to 228424. The part shares in
+  `docs/phase3-parallel.md` are unchanged; the gain is reserve.
+- 0138d94: LOC, SAR and TMD come in when their data file does (see rule
+  2 in `docs/phase3-parallel.md`), asked for by the loc and tmd workers.
+
+Merged part branches:
+
+| Branch | What | Tests | Stripped uqmid aarch64 / mipsel |
+|---|---|---|---|
+| `phase4-uim` | `uim_read_transparent` with `--uim-file-path` | 307 OK | 201013 / 200200 (+16 / +32) |
+| `phase4-tmd` | TMD (0x18) by hand: `tmd_get_devices`, `tmd_get_level` | 322 OK | 201013 / 200200 (no change at page size) |
+
 ## What phases 3 to 6 need
 
 - Phase 3: `uqmi` built as a ubus client of uqmid (no `uqmi/dev.c`), the

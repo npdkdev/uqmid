@@ -226,6 +226,53 @@ any field that prints `unknown`.
    long it takes; it must finish under 30 seconds or answer
    `Request timed out`. `nas_get_signal_info` answers right after it.
 
+## Phase 4: `phase4-uim`
+
+`uim_read_transparent` was tested against the fake device only. With the
+modem added and the SIM ready (PIN entered):
+
+1. **ICCID on the card session**: `ubus call uqmid.modem.<name>
+   uim_read_transparent '{"value": "2fe2", "uim_file_path": "3f00",
+   "uim_slot": "1"}'`; `data` is the ICCID with each pair of digits swapped
+   (compare with the number printed on the SIM card), `sw1` 144, `sw2` 0. Note if the modem refuses the card session.
+2. **IMSI on the USIM application**: `'{"value": "6f07", "uim_file_path":
+   "3f007fff"}'` (no slot); `data` is the EF IMSI (length byte, then the
+   digits swapped in pairs). Then the same with `"uim_slot": "1"`: note
+   whether the modem reads it on the card session too or answers an error
+   (and which).
+3. **SPN**: `'{"value": "6f46", "uim_file_path": "3f007fff"}'`; the
+   operator name in hex after the first byte, padded with `ff`. A SIM
+   without SPN: note the error text (expected `SIM file not found`).
+4. **Wrong path**: `'{"value": "6f07", "uim_file_path": "3f00"}'`: note the
+   error, and that uqmid answers within the timeout.
+5. **Large file**: a file over 2000 bytes, if the SIM has one (e.g.
+   `'{"value": "6f3c", "uim_file_path": "3f007fff"}'`, SMS, record based so
+   it may answer an error instead): `Answer too large` or the error, never a
+   hang.
+6. **Dual SIM modem**: with a card in slot 2, `uim_slot` `2` and the ICCID
+   of step 1.
+
+## Phase 4: `phase4-tmd`
+
+TMD (0x18) was defined by hand from the ids in `docs/plan.md`; only the
+fake device has answered it so far. With the modem added (any state):
+
+1. **Device list**: `ubus call uqmid.modem.<name> tmd_get_devices`. Note
+   the reply. Expected: `devices` names the modem's mitigation devices
+   (on Qualcomm modems ids like `pa`, `modem`, `modem_skin`) and
+   `max_level` a small number for each. An error, an empty list on a modem
+   that OneManager reads levels from, or ids that look cut or garbled
+   mean the list layout in `data/qmi-service-tmd.json` is wrong: note the
+   reply and the `uqmid` log lines (`logread -e uqmid`).
+2. **Level**: `ubus call uqmid.modem.<name> tmd_get_level '{"value":
+   "<id>"}'` for each id of step 1. Expected: `level` and `mitigation`
+   between 0 and that device's `max_level`, the same numbers OneManager
+   shows for it. Note any id that answers an error.
+3. **Unknown id**: `tmd_get_level '{"value": "no_such_device"}'`. Note
+   the error text (the fake device answers "Invalid argument").
+4. **No TMD**: on a modem without the service, both methods answer an
+   error and uqmid stays up (`ubus call uqmid.modem.<name> status`).
+
 ## Phase 4: `phase4-loc`
 
 LOC and the `nmea` event (docs/ubus-api.md, service note `loc`). Do this
