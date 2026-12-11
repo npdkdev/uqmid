@@ -225,3 +225,30 @@ any field that prints `unknown`.
 7. **Scan**: `ubus -t 60 call uqmid.modem.<name> nas_network_scan`. Note how
    long it takes; it must finish under 30 seconds or answer
    `Request timed out`. `nas_get_signal_info` answers right after it.
+
+## Phase 6: `phase6-pkg`
+
+The router has upstream uqmi and a working `proto qmi` interface before
+these cases; `docs/migration.md` has the commands.
+
+1. **Upgrade in place**: install the `uqmid` and `uqmi` packages over
+   upstream uqmi (opkg on OpenWrt 24.10 / ImmortalWrt 24.10). Expect
+   `opkg list-installed uqmi` to show `2026.12.11-r1`, `pidof uqmid`
+   to give a pid, and `/etc/rc.d/S*uqmid` to exist. Note any error the
+   package manager prints.
+2. **Old config**: without touching `/etc/config/network`, `ifup` the
+   `proto qmi` interface. Expect it to come up through uqmid (`ubus call
+   uqmid list` shows the modem `live`), the same addresses as before, and
+   LuCI's interface page showing it as before.
+3. **uqmi command**: `uqmi -d /dev/cdc-wdm0 --get-signal-info` and
+   `--get-serving-system` print what upstream uqmi printed; two of them
+   at once in two shells both answer; `--sync` is refused with its
+   message; `pidof uqmid` is unchanged and the session stays up.
+4. **Reboot**: after a reboot uqmid starts from its init script and the
+   interface comes up without any manual step.
+5. **Hot plug**: unplug and plug the modem (or reset its USB port); the
+   interface comes back as in phase 1 case 10.
+6. **Going back**: the steps of `docs/migration.md` back to upstream uqmi;
+   `opkg list-installed uqmi` shows `2025.07.30~7914da43-r2`, `pidof uqmid`
+   gives nothing, and the `proto qmi` interface comes up with upstream
+   uqmi after `ifup`.
