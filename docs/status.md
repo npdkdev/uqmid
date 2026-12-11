@@ -305,6 +305,7 @@ Merged part branches:
 |---|---|---|---|
 | `phase4-uim` | `uim_read_transparent` with `--uim-file-path` | 307 OK | 201013 / 200200 (+16 / +32) |
 | `phase4-tmd` | TMD (0x18) by hand: `tmd_get_devices`, `tmd_get_level` | 322 OK | 201013 / 200200 (no change at page size) |
+| `phase4-request` | raw `request` method, queued with the uqmi runs; size accepted by the owner (about 4.7 KB, share 3 KB) | 337 OK | 201061 / 200216 |
 
 ## What phases 3 to 6 need
 
