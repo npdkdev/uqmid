@@ -6,7 +6,9 @@ Paths come from the environment:
   UQMID_DEPS    prefix with ubusd and ubus (default: <repo>/.deps/install,
                 falls back to the PATH)
   UQMI_REF      upstream uqmi binary used as golden reference
-                (default: <build>/ref/uqmi)
+                (default: <build>/ref/uqmi/uqmi, see tests/build-reference.sh)
+  UQMID_REQUIRE_ALL  set to 1 (CI does) to fail instead of skip when a
+                binary or tool is missing
 """
 
 import json
@@ -25,6 +27,12 @@ DEPS = os.environ.get("UQMID_DEPS", os.path.join(REPO, ".deps", "install"))
 FAKEQMI = os.path.join(REPO, "tests", "fakeqmi.py")
 
 
+def missing(what):
+    if os.environ.get("UQMID_REQUIRE_ALL") == "1":
+        raise AssertionError("%s not found" % what)
+    raise unittest.SkipTest("%s not found" % what)
+
+
 def find_tool(name, subdirs=("bin", "sbin")):
     for sub in subdirs:
         p = os.path.join(DEPS, sub, name)
@@ -33,7 +41,7 @@ def find_tool(name, subdirs=("bin", "sbin")):
     p = shutil.which(name)
     if p:
         return p
-    raise unittest.SkipTest("%s not found" % name)
+    missing(name)
 
 
 def uqmid_binary():
@@ -41,7 +49,17 @@ def uqmid_binary():
 
 
 def uqmi_ref_binary():
-    return os.environ.get("UQMI_REF", os.path.join(BUILD, "ref", "uqmi"))
+    p = os.environ.get("UQMI_REF", os.path.join(BUILD, "ref", "uqmi", "uqmi"))
+    if not os.path.exists(p):
+        missing("reference uqmi (%s)" % p)
+    return p
+
+
+def run_uqmi(binary, device, *args, single=True, timeout=10):
+    """Run a uqmi binary; returns (exit code, stdout, stderr)."""
+    cmd = [binary, "-d", device] + (["-s"] if single else []) + list(args)
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    return r.returncode, r.stdout, r.stderr
 
 
 def wait_for(cond, timeout=5.0, interval=0.05, what="condition"):
@@ -122,7 +140,7 @@ class Env:
     def start_uqmid(self, *extra):
         binary = uqmid_binary()
         if not os.path.exists(binary):
-            raise unittest.SkipTest("uqmid not built")
+            missing("uqmid (%s)" % binary)
         self.uqmid_log = open(os.path.join(self.workdir, "uqmid.log"), "w")
         self.uqmid = subprocess.Popen([binary, "-s", self.sock, "-T"] + list(extra),
                                       stdout=self.uqmid_log, stderr=subprocess.STDOUT)
