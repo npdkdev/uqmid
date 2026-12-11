@@ -329,7 +329,9 @@ pkg_version() { # pkg_version <name>
 pkg_files() { # pkg_files <name>: installed files, without the leading /
 	case $pm in
 	opkg) in_root "opkg files $1" | sed -n 's|^/||p' ;;
-	apk) in_root "apk info -L $1" | grep -v -e 'contains:$' -e '^$' | sed 's|^/||' ;;
+	# apk's own list of the package's files is not one of them
+	apk) in_root "apk info -L $1" | grep -v -e 'contains:$' -e '^$' |
+		sed 's|^/||' | grep -v '^lib/apk/packages/' ;;
 	esac
 }
 
