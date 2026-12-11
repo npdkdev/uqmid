@@ -207,13 +207,20 @@ in `docs/phase2-parallel.md`.
   and uim workers added `--reset-dms` and `--uim-channel-open` (a logical
   channel belongs to the client that opened it; not checked on a modem,
   case in docs/hardware-test.md from the uim branch).
-- **Argument length limits in the engine** (suggested by the dms worker).
-  The handlers copy strings into a 2048 byte buffer per TLV that aborts
-  when full, and write TLVs into the request without a bound. In uqmi that
-  ended one process; in uqmid it would end the daemon. Each argument is
-  limited to 1024 bytes and a call to 1536, checked before the run is
-  queued; the request buffer grew to 4096 bytes. One byte length fields
-  (PIN, APN, ...) are checked per service.
+- **Message buffers that do not abort** (suggested by the dms and nas
+  workers). `common/qmi-message.c` aborted when a request or an answer
+  did not fit its 2048 byte buffer, and copied strings and TLVs without a
+  bound. In uqmi that ended one process; in uqmid it would end the daemon.
+  uqmid now clears `qmi_alloc_abort`: the buffer functions return NULL
+  and set a flag, the generated parsers treat NULL as a bad TLV, a TLV
+  past the end of the request buffer (4096 bytes) is left out, and the
+  engine fails the step: `"Invalid argument"` before sending,
+  `"Answer too large"` for an answer. The uqmi binary still aborts, with
+  the old message. A first version limited each argument to 1024 bytes
+  and a call to 1536; that refused 2048 digit APDUs, which uqmi takes, so
+  the only argument limit left is 4096 bytes per argument against huge
+  ubus calls. One byte length fields (PIN, APN, ...) are checked per
+  service. Checked with ASan and UBSan on the engine, dms and uim tests.
 - **Upstream bug fixed: `--wda-set-data-format <unknown>`** sent an
   uninitialized link layer protocol. It is now initialized to "unknown", so
   uqmi's own check refuses it with its own text. Not golden-tested, because

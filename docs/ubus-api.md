@@ -30,6 +30,7 @@ Every reply example below uses made-up values.
 | `TIMEOUT` (7) | no answer within `timeout_ms` | `"Request timed out"` |
 | `CONNECTION_FAILED` (10) | the modem is `gone` or `unresponsive` | `"Modem not available"` |
 | `UNKNOWN_ERROR` (9) | more than 32 uqmi runs are waiting (see "Runs") | `"Too many requests"` |
+| `UNKNOWN_ERROR` (9) | the answer does not fit uqmi's parse buffer (see "Argument errors") | `"Answer too large"` |
 
 - Runs: a per-command method call or a `uqmi` call is one run. uqmid runs
   one at a time, over all modems, in the order the calls came in, because
@@ -339,11 +340,20 @@ Argument errors, before anything is sent:
   no data;
 - a value that uqmi's own check refuses: `INVALID_ARGUMENT` with uqmi's
   text, e.g. `{"error": "Invalid mode (modes: 802.3, raw-ip)"}`;
-- a string argument longer than 1024 bytes, or more than 1536 bytes of
-  arguments in one call: `INVALID_ARGUMENT`, `{"error": "Invalid
-  argument"}`. The `uqmi` method answers `ok` false with
-  `"Invalid argument"` as the only entry. No uqmi argument needs more;
-  beyond it upstream uqmi could send a broken request or abort.
+- a string argument longer than 4096 bytes: `INVALID_ARGUMENT`,
+  `{"error": "Invalid argument"}`, checked before the run is queued. The
+  `uqmi` method answers `ok` false with `"Invalid argument"` as the only
+  entry. The longest uqmi argument is an APDU of 2048 hex digits;
+- a request that does not fit in uqmi's message buffers (the data of one
+  field beyond 2048 bytes, or the whole request beyond 4096 bytes):
+  `INVALID_ARGUMENT`, `{"error": "Invalid argument"}` (the `uqmi` method:
+  `ok` false, `"Invalid argument"` as the step's entry), and nothing is
+  sent. Upstream uqmi aborted.
+
+An answer with more data than uqmi's 2048 byte parse buffer holds (its
+strings and lists together) fails with `UNKNOWN_ERROR`,
+`{"error": "Answer too large"}` (the `uqmi` method: `ok` false,
+`"Answer too large"` as the step's entry). Upstream uqmi aborted.
 
 ```
 ubus call uqmid.modem.wwan nas_get_signal_info
