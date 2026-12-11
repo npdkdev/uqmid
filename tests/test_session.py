@@ -255,8 +255,8 @@ class SimLocked(SessionBase):
     def sim_events(self):
         return [d["state"] for _, d in self.log.events(SIM_EVENT)]
 
-    def wait_sim(self, state):
-        wait_for(lambda: self.sim_events() and self.sim_events()[-1] == state,
+    def wait_sim(self, state, timeout=5):
+        wait_for(lambda: self.sim_events() and self.sim_events()[-1] == state, timeout=timeout,
                  what="sim event %s (got %s)" % (state, self.sim_events()))
 
     def test_waits_for_a_pin(self):
@@ -298,6 +298,105 @@ class SimBlocked(SimLocked):
         self.call("configure", {"pin": "4321", "puk": "12345678"})
         self.wait_sim("ready")
         self.assertEqual(self.dev.cmd(cmd="sim")["pin_retries"], 3)
+
+
+
+# a slot power cycle takes about 8 s: 3 s off, 5 s for the card to start
+POWER_CYCLE_S = 15
+
+
+class SimAbsent(SimLocked):
+    """No usable card: uqmid powers the slot off and on once (as qmi.sh)."""
+
+    card = {"state": "absent"}
+
+    def before_add(self):
+        self.dev.cmd(cmd="sim_card", **self.card)
+
+    def cycles(self):
+        return self.dev.cmd(cmd="sim")["power_cycles"]
+
+    test_waits_for_a_pin = None
+    test_configured_pin_unlocks = None
+    test_wrong_pin_is_tried_once = None
+
+    def test_power_cycles_once(self):
+        self.wait_sim("absent", timeout=POWER_CYCLE_S)
+        self.assertEqual(self.cycles(), 1)
+        self.assertEqual(self.call("status")["last_error"], "No SIM")
+        self.assertEqual(self.call("dump")["sim_state_name"], "NO_SIM_PRESENT")
+        with self.assertRaises(AssertionError):
+            wait_for(lambda: self.cycles() > 1, timeout=2)
+
+    def test_up_checks_again(self):
+        self.wait_sim("absent", timeout=POWER_CYCLE_S)
+        # the modem only sees the new card after a power cycle
+        self.dev.cmd(cmd="sim_card", state="absent", after_power_cycle="ready")
+        self.call("configure", {"apn": "internet.example"})
+        self.call("up")
+        self.wait_sim("ready", timeout=POWER_CYCLE_S)
+        self.assertEqual(self.cycles(), 2)
+        self.wait_state("LIVE", timeout=20)
+        self.assertEqual(self.call("status")["last_error"], "")
+
+    def test_card_inserted(self):
+        self.wait_sim("absent", timeout=POWER_CYCLE_S)
+        self.dev.cmd(cmd="sim_card", state="ready", indicate=True)
+        self.wait_sim("ready")
+        self.assertEqual(self.call("status")["last_error"], "")
+
+
+class SimRecovers(SimAbsent):
+    """The card shows up after the power cycle."""
+
+    card = {"state": "absent", "after_power_cycle": "ready"}
+
+    test_power_cycles_once = None
+    test_up_checks_again = None
+    test_card_inserted = None
+
+    def test_power_cycle_brings_the_card(self):
+        self.wait_sim("ready", timeout=POWER_CYCLE_S)
+        self.assertEqual(self.sim_events(), ["ready"])
+        self.assertEqual(self.cycles(), 1)
+
+
+class SimIllegal(SimRecovers):
+    """An application stuck in the illegal state, as qmi.sh handles it."""
+
+    card = {"state": "illegal", "after_power_cycle": "ready"}
+
+
+class SimError(SimAbsent):
+    """A card in error that a power cycle does not fix."""
+
+    card = {"state": "error"}
+
+    test_up_checks_again = None
+    test_card_inserted = None
+
+    def test_power_cycles_once(self):
+        self.wait_sim("error", timeout=POWER_CYCLE_S)
+        self.assertEqual(self.cycles(), 1)
+        self.assertEqual(self.call("status")["last_error"], "SIM error")
+
+
+class SimRemoved(SimAbsent):
+    """A card removed while the modem uses it."""
+
+    card = {"state": "ready"}
+
+    test_power_cycles_once = None
+    test_up_checks_again = None
+    test_card_inserted = None
+
+    def test_card_removed(self):
+        self.wait_sim("ready")
+        self.dev.cmd(cmd="sim_card", state="absent", indicate=True)
+        self.wait_sim("absent", timeout=POWER_CYCLE_S)
+        self.assertEqual(self.cycles(), 1)
+        self.dev.cmd(cmd="sim_card", state="ready", indicate=True)
+        self.wait_sim("ready")
 
 
 if __name__ == "__main__":
