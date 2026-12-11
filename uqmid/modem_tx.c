@@ -149,6 +149,8 @@ int tx_wds_modify_profile(struct modem *modem, struct qmi_service *wds, request_
 		profile_req.data.password = (char *)password;
 
 	qmi_set(&profile_req, roaming_disallowed_flag, !modem->config.roaming);
+	if (modem->config.auth_set)
+		qmi_set(&profile_req, authentication, modem->config.auth);
 
 	int ret = qmi_set_wds_modify_profile_request(msg, &profile_req);
 	if (ret) {
@@ -162,8 +164,10 @@ int tx_wds_modify_profile(struct modem *modem, struct qmi_service *wds, request_
 	return uqmi_service_send_msg(wds, req);
 }
 
+/* the family's APN and the configured credentials go with the profile index,
+ * as qmi.sh passes them to uqmi --start-network */
 int tx_wds_start_network(struct modem *modem, struct qmi_service *wds, request_cb cb, uint8_t profile_idx,
-			 uint8_t ip_family)
+			 uint8_t ip_family, const char *apn)
 {
 	struct qmi_request *req = talloc_zero(wds, struct qmi_request);
 	struct qmi_msg *msg = talloc_zero_size(req, 1024);
@@ -172,6 +176,11 @@ int tx_wds_start_network(struct modem *modem, struct qmi_service *wds, request_c
 	qmi_set(&start_req, profile_index_3gpp, profile_idx);
 	qmi_set(&start_req, ip_family_preference, ip_family);
 	qmi_set(&start_req, enable_autoconnect, false);
+	start_req.data.apn = (char *)apn;
+	start_req.data.username = modem->config.username;
+	start_req.data.password = modem->config.password;
+	if (modem->config.auth_set)
+		qmi_set(&start_req, authentication_preference, modem->config.auth);
 
 	int ret = qmi_set_wds_start_network_request(msg, &start_req);
 	if (ret) {
@@ -183,6 +192,23 @@ int tx_wds_start_network(struct modem *modem, struct qmi_service *wds, request_c
 	req->cb = cb;
 	req->cb_data = modem;
 	return uqmi_service_send_msg(wds, req);
+}
+
+int tx_nas_set_system_selection(struct modem *modem, struct qmi_service *nas, request_cb cb,
+				struct qmi_nas_set_system_selection_preference_request *sel_req)
+{
+	struct qmi_request *req = talloc_zero(nas, struct qmi_request);
+	struct qmi_msg *msg = talloc_zero_size(req, 1024);
+
+	if (qmi_set_nas_set_system_selection_preference_request(msg, sel_req)) {
+		talloc_free(req);
+		return 1;
+	}
+
+	req->msg = msg;
+	req->cb = cb;
+	req->cb_data = modem;
+	return uqmi_service_send_msg(nas, req);
 }
 
 int tx_wds_stop_network(struct modem *modem, struct qmi_service *wds, request_cb cb, uint32_t packet_data_handle,

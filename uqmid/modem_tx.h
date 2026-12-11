@@ -29,7 +29,10 @@ int tx_wds_get_profile_list(struct modem *modem, struct qmi_service *wds, reques
 int tx_wds_modify_profile(struct modem *modem, struct qmi_service *wds, request_cb cb, uint8_t profile, const char *apn,
 			  uint8_t pdp_type, const char *username, const char *password);
 int tx_wds_start_network(struct modem *modem, struct qmi_service *wds, request_cb cb, uint8_t profile_idx,
-			 uint8_t ip_family);
+			 uint8_t ip_family, const char *apn);
+struct qmi_nas_set_system_selection_preference_request;
+int tx_nas_set_system_selection(struct modem *modem, struct qmi_service *nas, request_cb cb,
+				struct qmi_nas_set_system_selection_preference_request *sel_req);
 int tx_wds_stop_network(struct modem *modem, struct qmi_service *wds, request_cb cb, uint32_t packet_data_handle,
 			bool *disable_autoconnect);
 int tx_wds_get_current_settings(struct modem *modem, struct qmi_service *wds, request_cb cb);
