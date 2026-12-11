@@ -1,15 +1,27 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
-# OpenWrt package for building uqmid from this repository with the OpenWrt
-# SDK (used by CI). The source is copied from the repository this file is in.
+# OpenWrt packages built from this repository (the source is copied from
+# the repository this file is in, see Build/Prepare):
 #
-# Phase 0: builds uqmid only. The packages that replace upstream uqmi
-# (uqmid and the client-only uqmi) come in phase 3, see docs/status.md.
+#   uqmid  the daemon, netifd's "proto uqmid", the hotplug entry and the
+#          init script
+#   uqmi   the uqmi command as a client of uqmid, and a "proto qmi" handler
+#          that hands old configs to uqmid; it replaces upstream uqmi
+#
+# Replacing upstream uqmi: upstream's package is also called "uqmi" and
+# installs the same two files (/sbin/uqmi, /lib/netifd/proto/qmi.sh). This
+# one keeps the name and has a higher version, which both opkg and apk take
+# as an upgrade: the files change owner and nothing is left of the old uqmi
+# that opens the device. PKG_VERSION is the date of this source and must
+# stay above upstream's PKG_SOURCE_DATE (2025-07-30 in OpenWrt 24.10 and
+# 25.12, version 2025.07.30~7914da43-r2). scripts/check-install.sh checks
+# the replacement with the package manager of each release, and
+# docs/migration.md says how to keep it (hold or pin) and how to go back.
 
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=uqmid
-PKG_VERSION:=0.0.1
+PKG_VERSION:=2026.12.11
 PKG_RELEASE:=1
 
 PKG_LICENSE:=GPL-2.0-or-later
@@ -26,12 +38,33 @@ define Package/uqmid
   SECTION:=net
   CATEGORY:=Network
   SUBMENU:=WWAN
-  DEPENDS:=+libubox +libblobmsg-json +libjson-c +libubus +libtalloc
+  DEPENDS:=+libubox +libblobmsg-json +libjson-c +libubus +libtalloc \
+	+kmod-usb-net +kmod-usb-net-qmi-wwan +wwan
   TITLE:=QMI modem daemon
 endef
 
 define Package/uqmid/description
-  uqmid keeps QMI modems connected and exports every uqmi command on ubus.
+  uqmid keeps QMI modems connected, exports every uqmi command on ubus and
+  brings the modem up for netifd's "proto uqmid".
+endef
+
+define Package/uqmi
+  SECTION:=net
+  CATEGORY:=Network
+  SUBMENU:=WWAN
+  DEPENDS:=+uqmid +libubox +libblobmsg-json +libjson-c +libubus \
+	+kmod-usb-net +kmod-usb-net-qmi-wwan +wwan
+  TITLE:=uqmi command line, as a client of uqmid
+endef
+
+# The kernel modules and wwan are upstream uqmi's dependencies. uqmi keeps
+# them, not only uqmid: opkg upgrades uqmi before it installs uqmid, and
+# removes upstream's dependencies as orphans if the new uqmi does not have
+# them (scripts/check-install.sh, migrate).
+define Package/uqmi/description
+  The uqmi command, with uqmi's options and output, sent to uqmid on ubus
+  instead of opening the modem. Old "proto qmi" interfaces are handed to
+  uqmid. Replaces the upstream uqmi package.
 endef
 
 define Build/Prepare
@@ -44,9 +77,33 @@ endef
 TARGET_CFLAGS += -I$(STAGING_DIR)/usr/include
 CMAKE_OPTIONS += -DBUILD_UQMID=ON
 
+# cdc-wdm devices come with SUBSYSTEM=usbmisc, so the hotplug entry goes
+# under usbmisc (as the script's own header says), not usb.
 define Package/uqmid/install
 	$(INSTALL_DIR) $(1)/usr/sbin
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/uqmid/uqmid $(1)/usr/sbin/
+	$(INSTALL_DIR) $(1)/lib/netifd/proto
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/uqmid/uqmid.proto.sh \
+		$(1)/lib/netifd/proto/uqmid.sh
+	$(INSTALL_DIR) $(1)/etc/hotplug.d/usbmisc
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/uqmid/uqmid.hotplug.sh \
+		$(1)/etc/hotplug.d/usbmisc/01_uqmid
+	$(INSTALL_DIR) $(1)/etc/init.d
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/uqmid/uqmid.init.sh \
+		$(1)/etc/init.d/uqmid
+endef
+
+# uqmid/qmi.proto.sh comes with the phase 3 hand-over (branch
+# phase3-proto). Until that is merged the package is built without it,
+# and scripts/check-install.sh reports it missing.
+define Package/uqmi/install
+	$(INSTALL_DIR) $(1)/sbin
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/uqmi/uqmi $(1)/sbin/
+	$(INSTALL_DIR) $(1)/lib/netifd/proto
+	[ ! -f $(PKG_BUILD_DIR)/uqmid/qmi.proto.sh ] || \
+		$(INSTALL_BIN) $(PKG_BUILD_DIR)/uqmid/qmi.proto.sh \
+			$(1)/lib/netifd/proto/qmi.sh
 endef
 
 $(eval $(call BuildPackage,uqmid))
+$(eval $(call BuildPackage,uqmi))
