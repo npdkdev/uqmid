@@ -110,6 +110,10 @@ void *__qmi_alloc_static(unsigned int len);
 char *__qmi_copy_string(void *data, unsigned int len);
 uint8_t *__qmi_get_buf(unsigned int *ofs);
 
+extern bool qmi_alloc_abort;
+bool qmi_overflow_take(void);
+void qmi_msg_set_end(void *end);
+
 static inline int tlv_data_len(struct tlv *tlv)
 {
 	return le16_to_cpu(tlv->len);
