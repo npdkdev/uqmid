@@ -1,0 +1,45 @@
+# Hardware test checklist
+
+Everything uqmid does was tested against the fake QMI device only. These
+are the cases for the owner to run on the router (Dell DW5821E, ImmortalWrt
+on RK3528, see `docs/plan.md` section 6). For each, note the result, the
+`ubus call uqmid.modem.<name> status` output and the log (`logread -e
+uqmid`).
+
+Setup: install the uqmid package, `ubus call uqmid add_modem '{"name":
+"wwan", "device": "/dev/cdc-wdm0"}'`, and watch events with `ubus listen
+'uqmid.*'` in a second shell.
+
+## Phase 1
+
+1. **Bring-up**: `configure` with the APN, then `up`. Expect `live`, an
+   IPv4 address, gateway and DNS in `status`, and traffic through `wwan0`.
+2. **Down and up**: `down` (expect `registered`, no session), `up` again.
+3. **Dual stack**: `configure` with `pdptype` `ipv4v6`, `up`. Expect both
+   `ipv4` and `ipv6` in `status`. With an APN that gives IPv4 only, expect
+   `live` with `last_error` naming IPv6.
+4. **Reconnect**: drop the session from the network side (or move the
+   router out of coverage). Expect the `packet_service` event, then
+   reconnects after 1, 2, 4 … s until `live` again.
+5. **No autoconnect**: `configure` with `autoconnect` false, drop the
+   session. Expect `registered` with `last_error` `Connection lost`.
+6. **SIM PIN**: a SIM with a PIN. Expect `pin_required` in the `sim` event,
+   then `ready` after `configure` with `pin`. With a wrong PIN, expect one
+   try only (`uqmi --uim-get-sim-state` or the `sim` event shows 2 tries).
+7. **SIM PUK**: a blocked SIM, `configure` with `puk` and a new `pin`.
+8. **SIM hot swap**: remove the SIM while `live`, insert another one.
+   Expect the `sim` events, at most one slot power cycle per check, and a
+   new session after `up`. Note whether the modem saw the new card without
+   the power cycle, and whether the session needed a modem restart.
+9. **No SIM**: start without a SIM. Expect one power cycle, `sim` event
+   `absent`, and `last_error` `No SIM` after `up`.
+10. **USB power cycle**: cut the modem's power or reset the USB port. Expect
+    `gone`, then `resync` and the previous state when the device is back;
+    no leftover fd (`ls -l /proc/$(pidof uqmid)/fd`).
+11. **Unresponsive modem**: if it can be provoked (firmware hang), expect
+    `unresponsive` after the timeouts and recovery when it answers.
+12. **Memory**: after 24 h with the session up, the anonymous memory of
+    uqmid (`grep -E 'Anonymous' /proc/$(pidof uqmid)/smaps | awk '{s+=$2}
+    END {print s}'`) stays under 300 KB and does not grow.
+
+Later phases add mode change, band change and the uqmi parity commands.
