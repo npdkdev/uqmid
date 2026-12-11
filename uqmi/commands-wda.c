@@ -86,7 +86,8 @@ cmd_wda_set_data_format_send(struct qmi_msg *msg, QmiWdaLinkLayerProtocol link_l
 static enum qmi_cmd_result
 cmd_wda_set_data_format_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg, char *arg)
 {
-	QmiWdaLinkLayerProtocol link_layer_proto;
+	/* upstream left this unset: an unknown name sent stack garbage */
+	QmiWdaLinkLayerProtocol link_layer_proto = QMI_WDA_LINK_LAYER_PROTOCOL_UNKNOWN;
 	int i;
 
 	for (i = 0; i < ARRAY_SIZE(link_modes); i++) {
