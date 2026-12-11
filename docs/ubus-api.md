@@ -228,7 +228,10 @@ ubus call uqmid.modem.wwan dump
 ### `opmode`
 
 Existing method. Reply `{"opmode": <int>}` or, when the modem answers with an
-error, `{"operror": <int>}`.
+error, `{"operror": <int>}` (the QMI error code). When the modem does not
+answer, the call fails with TIMEOUT; when the modem is gone, with
+CONNECTION_FAILED; when uqmid has no DMS client, with UNKNOWN_ERROR. None of
+these send a reply body.
 
 ### `networkstatus`
 

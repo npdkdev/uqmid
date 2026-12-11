@@ -347,6 +347,27 @@ static int modem_configure(struct ubus_context *ctx, struct ubus_object *obj, st
 static void modem_get_opmode_cb(void *data, int opmode_err, int opmode)
 {
 	struct ubus_request_data *req = data;
+
+	/* no answer from the modem: fail the call, see docs/ubus-api.md */
+	if (opmode_err < 0) {
+		int status;
+
+		switch (opmode_err) {
+		case QMI_ERROR_TIMEOUT:
+			status = UBUS_STATUS_TIMEOUT;
+			break;
+		case QMI_ERROR_DEVICE_GONE:
+			status = UBUS_STATUS_CONNECTION_FAILED;
+			break;
+		default:
+			status = UBUS_STATUS_UNKNOWN_ERROR;
+			break;
+		}
+		ubus_complete_deferred_request(ubus_ctx, req, status);
+		free(req);
+		return;
+	}
+
 	if (opmode_err) {
 		blob_buf_init(&b, 0);
 		blobmsg_add_u16(&b, "operror", opmode_err & 0xff);
@@ -364,15 +385,13 @@ static int modem_get_opmode(struct ubus_context *ctx, struct ubus_object *obj, s
 			    const char *method, struct blob_attr *msg)
 {
 	struct modem *modem = container_of(obj, struct modem, ubus);
-	int ret;
 	struct ubus_request_data *new_req = calloc(sizeof(*req), 1);
 	if (!new_req)
 		return UBUS_STATUS_NO_MEMORY;
 
 	ubus_defer_request(ctx, req, new_req);
-	ret = uqmid_modem_get_opmode(modem, modem_get_opmode_cb, new_req);
-	if (ret)
-		return UBUS_STATUS_UNKNOWN_ERROR;
+	/* on failure the callback has already answered the deferred request */
+	uqmid_modem_get_opmode(modem, modem_get_opmode_cb, new_req);
 
 	return UBUS_STATUS_OK;
 }
