@@ -66,3 +66,40 @@ what upstream uqmi printed for the same command before uqmid was installed
    in a loop from two shells for a minute. No error other than `Too many
    requests` (only with many shells), no `Request timed out`.
 
+
+## Phase 2: `dms`
+
+Run with the modem added and idle, and compare with what upstream uqmi
+printed for the same command (`uqmi -s -d /dev/cdc-wdm0 <option>`). The
+fake device answers these from fixtures; only the modem shows the real
+values. Do not post the ids anywhere.
+
+1. **Ids**: `dms_get_imei`, `dms_get_imsi`, `dms_get_iccid`,
+   `dms_get_msisdn` give the same strings as `--get-imei`, `--get-imsi`,
+   `--get-iccid`, `--get-msisdn`. A SIM without a stored number answers
+   `dms_get_msisdn` with an error or no data; note which.
+2. **Capabilities**: `dms_get_capabilities` equals `--get-capabilities`.
+   Note the `networks` list (an `"unknown"` entry means a radio number
+   uqmi has no name for; upstream uqmi would have crashed there).
+3. **PIN status**: `dms_get_pin_status` equals `--get-pin-status`. Some
+   modems refuse the DMS PIN messages and only take the UIM ones; note
+   the error (e.g. `"Not supported"`).
+4. **PIN, only with a test SIM whose PIN and PUK you know**, PIN1 enabled:
+   `dms_verify_pin1 '{"value": "<pin>"}'` gives no data and the status
+   becomes `verified`. One wrong PIN gives `"Incorrect PIN"` and one
+   verify try less; verify with the right PIN to get the tries back. Never
+   use up the tries.
+5. **PIN protection**: `dms_set_pin1_protection '{"pin": "<pin>", "value":
+   "disabled"}'`, then the status shows `disabled`; set it back with
+   `"enabled"`. Without `pin`: `"Missing argument"`, nothing sent.
+6. **Change PIN**: `dms_change_pin1 '{"pin": "<pin>", "new_pin": "<other>"}'`
+   then change it back the same way.
+7. **Operating mode**: with the interface down,
+   `dms_set_operating_mode '{"value": "low_power"}'` then
+   `dms_get_operating_mode` gives `low_power`; set `online` again. Bring
+   the interface up afterwards: uqmid sets the mode it needs itself.
+8. **Too long**: `dms_verify_pin1` with a 300 character value answers
+   `"Invalid argument"`, and uqmid keeps running.
+9. **FCC**: only on a modem that needs FCC unlock (some Dell/Foxconn
+   cards): `dms_set_fcc_authentication` gives no data or `"Not
+   supported"`, as `--fcc-auth` did.
