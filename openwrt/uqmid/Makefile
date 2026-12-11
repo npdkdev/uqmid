@@ -93,16 +93,12 @@ define Package/uqmid/install
 		$(1)/etc/init.d/uqmid
 endef
 
-# uqmid/qmi.proto.sh comes with the phase 3 hand-over (branch
-# phase3-proto). Until that is merged the package is built without it,
-# and scripts/check-install.sh reports it missing.
 define Package/uqmi/install
 	$(INSTALL_DIR) $(1)/sbin
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/uqmi/uqmi $(1)/sbin/
 	$(INSTALL_DIR) $(1)/lib/netifd/proto
-	[ ! -f $(PKG_BUILD_DIR)/uqmid/qmi.proto.sh ] || \
-		$(INSTALL_BIN) $(PKG_BUILD_DIR)/uqmid/qmi.proto.sh \
-			$(1)/lib/netifd/proto/qmi.sh
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/uqmid/qmi.proto.sh \
+		$(1)/lib/netifd/proto/qmi.sh
 endef
 
 $(eval $(call BuildPackage,uqmid))
