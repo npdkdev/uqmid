@@ -41,6 +41,7 @@
 #define T_RETRY_S 5
 /* longest wait between reconnects after the session failed or dropped */
 #define T_RECONNECT_MAX_S 64
+#define QMI_WDA_SET_DATA_FORMAT 0x0020
 
 /* Timeout number */
 
@@ -665,14 +666,25 @@ static void wda_set_data_format_cb(struct qmi_service *service, struct qmi_reque
 		return;
 	}
 
-	/* currently uqmid only supports raw-ip */
+	/* uqmid only uses raw-ip, see docs/status.md */
 	if (res.data.link_layer_protocol != QMI_WDA_LINK_LAYER_PROTOCOL_RAW_IP) {
-		modem_log(modem, LOGL_ERROR, "Failed to set data format. Link layer protocol TLV missing");
+		modem_log(modem, LOGL_ERROR, "Failed to set data format. The modem chose link layer protocol %d, not raw-ip",
+			  res.data.link_layer_protocol);
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_FAILED, NULL);
 		return;
 	}
 
 	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_SUCCEED, (void *)(long)le16_to_cpu(msg->svc.message));
+}
+
+/* the kernel interface or the data format could not be set: give up */
+static void modem_kernel_failed(struct osmo_fsm_inst *fi, const char *reason, int err)
+{
+	struct modem *modem = fi->priv;
+
+	modem_log(modem, LOGL_ERROR, "%s. err %d", reason, err);
+	uqmid_modem_set_last_error(modem, reason);
+	osmo_fsm_inst_state_chg(fi, MODEM_ST_FAILED, 0, 0);
 }
 
 /* Configure the kernel network interface */
@@ -686,16 +698,15 @@ static void modem_st_configure_kernel_onenter(struct osmo_fsm_inst *fi, uint32_t
 		return;
 	}
 
-	/* when using raw-ip later with QMAP support, ensure the mtu is at the maximum of the USB transfer */
 	int ret = wwan_refresh_device(modem);
 	if (ret) {
-		modem_log(modem, LOGL_ERROR, "Failed to get wwan device. err %d", ret);
+		modem_kernel_failed(fi, "Failed to find the network interface", ret);
 		return;
 	}
 
 	ret = wwan_ifupdown(modem->wwan.dev, 0);
 	if (ret) {
-		modem_log(modem, LOGL_ERROR, "Failed to bring down wwan device. err %d", ret);
+		modem_kernel_failed(fi, "Failed to bring the network interface down", ret);
 		return;
 	}
 
@@ -703,13 +714,13 @@ static void modem_st_configure_kernel_onenter(struct osmo_fsm_inst *fi, uint32_t
 	modem->wwan.config.raw_ip = false;
 	ret = wwan_set_configuration(modem->wwan.sysfs, &modem->wwan.config);
 	if (ret) {
-		modem_log(modem, LOGL_ERROR, "Failed to set qmi configuration. err %d", ret);
+		modem_kernel_failed(fi, "Failed to set the qmi_wwan configuration", ret);
 		return;
 	}
 
 	ret = wwan_set_mtu(modem->wwan.dev, 1500);
 	if (ret) {
-		modem_log(modem, LOGL_ERROR, "Failed to set mtu. err %d", ret);
+		modem_kernel_failed(fi, "Failed to set the MTU", ret);
 		return;
 	}
 
@@ -717,13 +728,13 @@ static void modem_st_configure_kernel_onenter(struct osmo_fsm_inst *fi, uint32_t
 	modem->wwan.config.raw_ip = true;
 	ret = wwan_set_configuration(modem->wwan.sysfs, &modem->wwan.config);
 	if (ret) {
-		modem_log(modem, LOGL_ERROR, "Failed to set qmi configuration (final). err %d", ret);
+		modem_kernel_failed(fi, "Failed to set raw-ip on the network interface", ret);
 		return;
 	}
 
 	ret = wwan_ifupdown(modem->wwan.dev, 1);
 	if (ret) {
-		modem_log(modem, LOGL_ERROR, "Failed to bring up wwan device. err %d", ret);
+		modem_kernel_failed(fi, "Failed to bring the network interface up", ret);
 		return;
 	}
 
@@ -737,12 +748,14 @@ static void modem_st_configure_kernel(struct osmo_fsm_inst *fi, uint32_t event, 
 
 	switch (event) {
 	case MODEM_EV_RX_SUCCEED:
-		/* Wrong message handler */
-		/* TODO: generate and use WDA Message defines */
-		if (msg != 0x0020)
+		/* only the set data format answer moves on */
+		if (msg != QMI_WDA_SET_DATA_FORMAT)
 			break;
 
 		osmo_fsm_inst_state_chg(fi, MODEM_ST_POWERON, 0, 0);
+		break;
+	case MODEM_EV_RX_FAILED:
+		modem_kernel_failed(fi, "Failed to set the data format", 0);
 		break;
 	}
 }
@@ -1232,10 +1245,10 @@ static void wds_get_current_settings_cb(struct qmi_service *service, struct qmi_
 
 	ret = msg ? qmi_parse_wds_get_current_settings_response(msg, &res) : req->ret;
 	if (ret) {
-		/* FIXME: retry; the session stays up without addresses */
+		/* without addresses netifd can't use the session: start it again */
 		modem_log(modem, LOGL_ERROR, "%s: failed to get the current settings: %d/%s", bearer_name(idx), ret,
 			  uqmid_error_str(ret));
-		uqmid_modem_set_last_error(modem, "Failed to get the current settings");
+		modem_session_lost(modem->fi, "Failed to get the current settings");
 		return;
 	}
 
@@ -1519,8 +1532,8 @@ static const struct osmo_fsm_state modem_states[] = {
 		.onenter = modem_st_configure_modem_onenter,
 	},
 	[MODEM_ST_CONFIGURE_KERNEL] = {
-		.in_event_mask = S(MODEM_EV_RX_SUCCEED),
-		.out_state_mask = S(MODEM_ST_POWERON) | LIFECYCLE_STATES,
+		.in_event_mask = S(MODEM_EV_RX_SUCCEED) | S(MODEM_EV_RX_FAILED),
+		.out_state_mask = S(MODEM_ST_POWERON) | S(MODEM_ST_FAILED) | LIFECYCLE_STATES,
 		.name = "CONFIGURE_KERNEL",
 		.action = modem_st_configure_kernel,
 		.onenter = modem_st_configure_kernel_onenter,
