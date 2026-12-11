@@ -770,11 +770,13 @@ compare):
   TLV: uqmi adds a NULL string. uqmid leaves the field out, as uqmi already
   does for a missing PDP type or authentication.
 
-Known difference, to be fixed in the engine: uqmi sends `--set-ip-family`
-on a new client and releases it at exit, so every call starts from IPv4.
-uqmid sends it on its main WDS client, where the family stays until the
-data session sets it again; a later `wds_get_current_settings` then
-answers for that family.
+`wds_set_ip_family`, `wds_bind_mux` and `wds_reset` change the client they
+are sent on, so a run with one of them uses a WDS client of its own (see
+Conventions, "Client state"): `uqmi --set-ip-family ipv6
+--get-current-settings` answers for IPv6, and the next
+`wds_get_current_settings` for IPv4 again, as with uqmi. The other WDS
+commands change the modem (profiles, default profile, LTE attach list),
+not the client.
 
 ### Service `wms`
 

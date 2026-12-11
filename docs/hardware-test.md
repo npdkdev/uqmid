@@ -98,9 +98,8 @@ interface down, and put the profile back as step 2 showed it.
    settings: the fields changed.
 7. **IP family**: with the interface down, `wds_set_ip_family '{"value":
    "ipv6"}'`, then `wds_get_current_settings`; then `ifup` and check that
-   the session still comes up with the configured PDP type (uqmid sets the
-   family again before it starts a bearer). Known difference from uqmi,
-   see docs/ubus-api.md, Service `wds`.
+   the session still comes up with the configured PDP type. The get
+   answers for IPv4: the family was set on a client of that call only.
 8. **Bind mux**: only on a modem with QMAP and uqmid set up for it: note
    whether `wds_bind_mux '{"value": "1", "endpoint_type": "hsusb",
    "endpoint_iface": "4"}'` is accepted (interface number from

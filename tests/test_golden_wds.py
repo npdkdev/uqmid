@@ -109,8 +109,6 @@ class SetIpFamily(WdsCase):
             self.golden("--set-ip-family", value)
             self.assertEqual(self.sent(SET_IP_FAMILY), [{1: family}])
             self.golden_method("wds_set_ip_family", {"value": value})
-        # back to the start value, for uqmid's own client
-        self.golden_method("wds_set_ip_family", {"value": "ipv4"})
 
     def test_invalid(self):
         for value in ("ipv5", "", "4"):
@@ -130,15 +128,17 @@ class SetIpFamily(WdsCase):
         rc, reply = self.golden_method("wds_set_ip_family", {"value": "ipv4"})
         self.assertEqual(reply, {"error": "Not supported"})
 
-    @unittest.expectedFailure
     def test_family_does_not_stay(self):
-        # uqmi sends --set-ip-family on a new client that it releases at
-        # exit, so the next call starts from IPv4 again. uqmid sends it on its
-        # own WDS client (the IPv4 bearer's), where the family stays: the
-        # engine has to run WDS commands on a client of their own, put back
-        # to IPv4 after a run that changed it. Needs a change on phase2-base.
-        self.golden("--set-ip-family", "ipv6")
-        self.golden("--get-current-settings")
+        # uqmi sends --set-ip-family on a client of its own, released at
+        # exit; uqmid gives such a run its own client too (docs/ubus-api.md,
+        # Conventions, "Client state"), so the family holds for that run only
+        reply = self.golden("--set-ip-family", "ipv6", "--get-current-settings")
+        self.assertEqual(reply["output"][0]["value"]["ip-family"], "ipv6")
+        reply = self.golden("--get-current-settings")
+        self.assertEqual(reply["output"][0]["value"]["ip-family"], "ipv4")
+        self.golden_method("wds_set_ip_family", {"value": "ipv6"})
+        _, reply = self.golden_method("wds_get_current_settings")
+        self.assertEqual(reply["ip-family"], "ipv4")
 
 
 class ResetWds(WdsCase):
