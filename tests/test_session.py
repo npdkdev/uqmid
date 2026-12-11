@@ -25,7 +25,7 @@ PACKET_EVENT = MODEM + ".packet_service"
 DMS_OPMODE_ONLINE = 0
 
 
-class Session(EnvTestCase):
+class SessionBase(EnvTestCase):
     def setUp(self):
         super().setUp()
         self.dev = self.env.fake_device(fixtures=[DEFAULT_MODEM])
@@ -51,6 +51,8 @@ class Session(EnvTestCase):
     def sessions(self):
         return self.dev.cmd(cmd="modem")["sessions"]
 
+
+class Session(SessionBase):
     def test_modem_info_and_sim(self):
         dump = self.call("dump")
         self.assertEqual(dump["manufactor"], "Example Inc")
@@ -156,6 +158,76 @@ class Session(EnvTestCase):
         self.wait_state("GONE", timeout=5)
         self.call("up", rc=UBUS_STATUS_CONNECTION_FAILED)
         self.call("down")
+
+
+class DualStack(SessionBase):
+    """pdptype ipv4v6 runs one session per family on two WDS clients."""
+
+    V6 = {
+        "address": "2001:db8:1::20",
+        "prefix": 64,
+        "gateway": "2001:db8:1::1",
+        "dns": ["2001:db8::53"],
+        "mtu": 1500,
+    }
+
+    def families(self):
+        modem = self.dev.cmd(cmd="modem")
+        return sorted(modem["families"][str(c)] for c in modem["sessions"].values())
+
+    def test_bad_pdptype_is_refused(self):
+        self.call("configure", {"pdptype": "ipx"}, rc=UBUS_STATUS_INVALID_ARGUMENT)
+
+    def test_dual_stack(self):
+        self.call("configure", {"apn": "internet.example", "pdptype": "ipv4v6"})
+        self.call("up")
+        self.wait_state("LIVE", timeout=20)
+        self.assertEqual(self.families(), [4, 6])
+        wait_for(lambda: "ipv6" in self.call("status") and "ipv4" in self.call("status"),
+                 what="both families in status")
+        status = self.call("status")
+        self.assertEqual(status["ipv4"]["address"], "192.0.2.20")
+        self.assertEqual(status["ipv6"], self.V6)
+        self.assertEqual(status["last_error"], "")
+        events = [d["family"] for _, d in self.log.events(PACKET_EVENT) if d["connected"]]
+        self.assertEqual(sorted(events), ["ipv4", "ipv6"])
+
+        self.call("down")
+        self.wait_state("REGISTERED")
+        self.assertEqual(self.sessions(), {})
+        self.assertNotIn("ipv6", self.call("status"))
+
+    def test_ipv6_only(self):
+        self.call("configure", {"apn": "internet.example", "pdptype": "ipv6"})
+        self.call("up")
+        self.wait_state("LIVE", timeout=20)
+        self.assertEqual(self.families(), [6])
+        wait_for(lambda: self.call("status")["connected"], what="status connected")
+        status = self.call("status")
+        self.assertEqual(status["ipv6"], self.V6)
+        self.assertNotIn("ipv4", status)
+
+    def test_refused_ipv6_keeps_ipv4(self):
+        self.dev.cmd(cmd="refuse_family", family=6)
+        self.call("configure", {"apn": "internet.example", "pdptype": "ipv4v6"})
+        self.call("up")
+        self.wait_state("LIVE", timeout=20)
+        self.assertEqual(self.families(), [4])
+        wait_for(lambda: self.call("status")["connected"], what="status connected")
+        status = self.call("status")
+        self.assertNotIn("ipv6", status)
+        self.assertTrue(status["last_error"].startswith("IPv6: "), status["last_error"])
+
+    def test_dropped_dual_stack_comes_back(self):
+        self.call("configure", {"apn": "internet.example", "pdptype": "ipv4v6"})
+        self.call("up")
+        self.wait_state("LIVE", timeout=20)
+        first = set(self.sessions())
+        self.dev.cmd(cmd="drop_session")
+        wait_for(lambda: len(self.sessions()) == 2 and not set(self.sessions()) & first, timeout=10,
+                 what="two new sessions")
+        self.wait_state("LIVE")
+        self.assertEqual(self.families(), [4, 6])
 
 
 if __name__ == "__main__":

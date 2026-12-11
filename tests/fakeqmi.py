@@ -36,6 +36,9 @@ per line, e.g. {"cmd": "vanish"}; every command gets one JSON line back.
   {"cmd": "modem"}                      -> {"opmode": n, "sessions": {...}}
   {"cmd": "drop_session"}               end every data session, as the network
                                         would, and send the indication
+  {"cmd": "refuse_family", "family": 6} start network fails with CALL_FAILED
+                                        for clients set to that family
+                                        (null: refuse none)
   {"cmd": "quit"}
 
 Built-in answers keep the state that changes, for requests no fixture
@@ -219,6 +222,7 @@ class FakeDevice:
         self.families = {}   # wds client -> ip family
         self.sessions = {}   # packet data handle -> wds client
         self.next_handle = 0x10000001
+        self.refused_family = None
         self.appear()
 
     # --- device node -----------------------------------------------------
@@ -450,7 +454,8 @@ class FakeDevice:
             self.families[client] = req.get(0x01, b"\x04")[0]
             ok()
         elif service == SVC_WDS and message == WDS_START_NETWORK:
-            if self.opmode != DMS_OPMODE_ONLINE:
+            if self.opmode != DMS_OPMODE_ONLINE or \
+                    self.families.get(client, 4) == self.refused_family:
                 fail(QMI_ERR_CALL_FAILED, [[0x10, struct.pack("<H", 1).hex()]])
             elif client in self.sessions.values():
                 fail(QMI_ERR_NO_EFFECT)
@@ -540,6 +545,8 @@ class FakeDevice:
                     "families": {str(c): f for c, f in self.families.items()}}
         elif cmd == "drop_session":
             self.end_sessions(end_reason=to_int(req.get("reason", 2)))
+        elif cmd == "refuse_family":
+            self.refused_family = req.get("family")
         elif cmd == "cids":
             return {"cids": {str(k): v for k, v in self.cids.items()}}
         elif cmd == "quit":
