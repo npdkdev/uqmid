@@ -663,7 +663,65 @@ change the WDA data format. `--sync`, `--get-client-id` and
 
 ### Service `dms`
 
-(phase 2, branch phase2-dms)
+Every uqmi DMS command is a method: `dms_get_capabilities`,
+`dms_get_pin_status`, `dms_verify_pin1`, `dms_verify_pin2`,
+`dms_set_pin1_protection`, `dms_set_pin2_protection`, `dms_change_pin1`,
+`dms_change_pin2`, `dms_unblock_pin1`, `dms_unblock_pin2`,
+`dms_get_iccid`, `dms_get_imsi`, `dms_get_imei`, `dms_get_msisdn`,
+`dms_get_operating_mode`, `dms_set_operating_mode`, `dms_reset`,
+`dms_set_fcc_authentication`. The PIN commands take `pin`, `new_pin` and
+`puk` (uqmi's `--pin`, `--new-pin`, `--puk`) as arguments:
+
+```
+ubus call uqmid.modem.wwan dms_get_pin_status
+{
+	"pin1_status": "not_verified",
+	"pin1_verify_tries": 3,
+	"pin1_unblock_tries": 10,
+	"pin2_status": "not_verified",
+	"pin2_verify_tries": 3,
+	"pin2_unblock_tries": 10
+}
+ubus call uqmid.modem.wwan dms_change_pin1 '{"pin": "1234", "new_pin": "2468"}'
+ubus call uqmid.modem.wwan dms_unblock_pin1 '{"puk": "12345678", "new_pin": "1234"}'
+ubus call uqmid.modem.wwan dms_set_pin1_protection '{"pin": "1234", "value": "disabled"}'
+ubus call uqmid.modem.wwan dms_get_imei
+{
+	"value": "490154203237518"
+}
+ubus call uqmid.modem.wwan dms_get_capabilities
+{
+	"max_tx_channel_rate": 50000000,
+	"max_rx_channel_rate": 150000000,
+	"data_service": "simultaneous_cs_ps",
+	"sim": "supported",
+	"networks": [ "gsm", "umts", "lte", "5gnr" ]
+}
+ubus call uqmid.modem.wwan dms_set_operating_mode '{"value": "online"}'
+```
+
+As in uqmi, the commands that need `pin`, `new_pin` or `puk` answer
+`INVALID_ARGUMENT`, `{"error": "Missing argument"}` without them, and
+`set_pin*_protection` takes `enabled` or `disabled` in any case. A getter
+whose answer lacks its TLV replies with no data. PIN failures come back as
+the modem's error (`"Incorrect PIN"`, `"PIN blocked"`, `"PIN always
+blocked"`); `dms_get_pin_status` gives the tries left.
+
+The DMS client is shared with uqmid's own state machine:
+`dms_set_operating_mode` changes the mode the state machine reads, and
+the state machine sets the mode again when `up`/`down` or a recovery asks
+for it. `dms_reset` resets that client (QMI "reset" of the DMS service).
+
+Fixed (no golden compare, upstream uqmi crashes or sends a broken message):
+
+- `dms_get_capabilities` with a radio interface number that uqmi's table
+  has no name for (0, 3, 6, 7, 9 = TDS): upstream uqmi passes a NULL
+  string and crashes. uqmid prints `"unknown"`, as uqmi does for numbers
+  past the end of its table.
+- A `value`, `pin`, `new_pin` or `puk` longer than 255 bytes: a QMI string
+  has a one-byte length, so upstream uqmi sends a wrong length (and aborts
+  when the message buffer overflows). uqmid answers `INVALID_ARGUMENT`,
+  `{"error": "Invalid argument"}` (uqmi's own text) and sends nothing.
 
 ### Service `nas`
 
