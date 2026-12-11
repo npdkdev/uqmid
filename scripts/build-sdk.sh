@@ -29,14 +29,16 @@ cd "$sdk"
 
 # only the feeds uqmid needs: base for libubox/ubus/json-c and the kernel
 # modules, packages for libtalloc. base is cloned shallow at its tag, not in
-# full.
-grep -E '^src-git(-full)? (base|packages) ' feeds.conf.default |
+# full. 25.12 writes options before the name ("src-git --root=package base").
+grep -E '^src-git(-full)? (--[^ ]+ )*(base|packages) ' feeds.conf.default |
 	sed 's/^src-git-full /src-git /' > feeds.conf
 echo "src-link uqmid $top/openwrt" >> feeds.conf
 
 ./scripts/feeds update -a
 # -p uqmid: the base feed has a package "uqmi" too (upstream's); take ours
 ./scripts/feeds install -p uqmid -a
+# the 25.12 feeds script does not follow the dependencies into base
+./scripts/feeds install libubox libubus libblobmsg-json libjson-c libtalloc wwan
 
 echo "CONFIG_PACKAGE_uqmid=m" >> .config
 echo "CONFIG_PACKAGE_uqmi=m" >> .config

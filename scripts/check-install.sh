@@ -307,7 +307,11 @@ install() {
 		need=$(in_root "apk add --allow-untrusted --simulate $1" 2>&1 |
 			sed -n 's/^([0-9]*\/[0-9]*) \(Installing\|Upgrading\|Downgrading\|Replacing\) \([^ ]*\) .*/\2/p')
 		for p in $need; do
-			case " $ours_names " in *" $p "*) continue ;; esac
+			# our own packages come from /tmp/ours, not from the feeds
+			case "$1" in
+			*/tmp/ours/*)
+				case " $ours_names " in *" $p "*) continue ;; esac ;;
+			esac
 			fetch_pkg "$p" || return 1
 		done
 		in_root "apk add --allow-untrusted $1"

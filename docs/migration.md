@@ -99,8 +99,9 @@ an upgrade of all packages would bring it back and with it a uqmi that
 opens the modem while uqmid holds it. To stop that:
 
 - opkg: `opkg flag hold uqmi` (and `opkg flag user uqmi` to undo);
-- apk: installing from a file already ties `uqmi` to that file in
-  `/etc/apk/world`; keep that entry as it is.
+- apk: installing from a file already ties `uqmi` to that file: its entry
+  in `/etc/apk/world` is a checksum (`uqmi><Q1...`), so `apk upgrade` keeps
+  it. Keep that entry as it is.
 
 ## Going back to upstream uqmi
 
