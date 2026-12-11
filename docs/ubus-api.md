@@ -623,8 +623,8 @@ per-command methods. Field names follow libqmi's names in snake case.
 | `nas_get_system_selection` | - | `{"mode_preference": [..], "band_preference": "<hex>", "lte_band_preference": [<band numbers>], "roaming_preference", "network_selection"}` |
 | `nas_set_system_selection` | adds `band_preference` (hex), `lte_bands` (array of band numbers, sent in the extended LTE band TLV) | none |
 | `uim_read_transparent` | `file_id` (int), `path` (hex), `uim_slot` | `{"data": "<hex>"}` |
-| `sar_get_state` | - | `{"state": <int>}` |
-| `sar_set_state` | `state` (int) | none |
+| `sar_get_state` | - | `{"state": <int>}` (0 default, 1 to 8) |
+| `sar_set_state` | `value` (the state, `"0"` to `"8"`) | none |
 | `loc_start`, `loc_stop` | `interval_ms` for start | none; NMEA arrives as the `nmea` event |
 | `tmd_get_devices` | - | `{"devices": ["<id>", ...]}` |
 | `tmd_get_level` | `device` (string) | `{"level": <int>, "mitigation": <int>}` |
@@ -791,6 +791,40 @@ state and the radio interface. This covers `service_status`,
 `cell_access_status` of `nas_get_system_info`, `bandwidth` and `state` of
 `nas_get_lte_cphy_ca_info`, and `mode` of `nas_get_plmn`. Known values print
 as in uqmi.
+
+### Service `sar`
+
+SAR (0x11), the RF SAR state the modem applies to its transmit power. Two
+uqmi commands that upstream uqmi does not have, from libqmi's "RF Set
+State" (0x0001, request TLV 0x01: the state, 32 bit) and "RF Get State"
+(0x0002, answer TLV 0x10: the state, 32 bit):
+
+| uqmi option | method | `value` | prints |
+|---|---|---|---|
+| `--sar-rf-get-state` | `sar_get_state` | - | `"state": <int>` |
+| `--sar-rf-set-state <state>` | `sar_set_state` | `0` to `8` | nothing |
+
+The option names are qmicli's. The state is libqmi's `QmiSarRfState`: 0
+is the default state, 1 to 8 the states the modem's firmware defines for
+the board; what each one does is up to the firmware.
+
+```
+ubus call uqmid.modem.wwan sar_set_state '{"value": "2"}'
+(no reply)
+
+ubus call uqmid.modem.wwan sar_get_state
+{ "state": 2 }
+```
+
+The method takes `value` as a string, as every per-command method does, so
+the same command line works with `uqmi`. A state that is not a number from
+0 to 8 answers `INVALID_ARGUMENT`, `{"error": "Invalid SAR RF state (0-8)"}`,
+and nothing is sent. An answer without the state TLV prints nothing, so
+`sar_get_state` then replies with no data. A modem without SAR answers
+`UNKNOWN_ERROR`, `{"error": "Not supported"}`.
+
+The SAR methods run on uqmid's main SAR client, allocated at the first
+call. Neither command changes the state of its client.
 
 ### Service `uim`
 
