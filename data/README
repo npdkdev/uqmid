@@ -1,0 +1,9 @@
+Data files for the QMI message code generator (gen-code.pl, gen-header.pl).
+
+The qmi-service-*.json files come from libqmi's data directory
+(https://gitlab.freedesktop.org/mobile-broadband/libqmi), as upstream uqmi
+imported them, unless a line below says otherwise.
+They are used as data only; no libqmi C code is copied.
+
+Files added in this fork (one line each: file, source, libqmi commit or
+"written by hand", what was kept):
