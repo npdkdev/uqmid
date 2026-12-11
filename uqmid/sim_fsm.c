@@ -59,6 +59,18 @@
 
 #define SIM_DEFAULT_TIMEOUT_S 5
 
+/* the slot power cycle of qmi.sh: off, wait, on, wait, read again */
+#define SIM_POWER_SLOT 1
+#define T_POWER_OFF_S 3
+#define T_POWER_ON_S 5
+#define QMI_UIM_IND_CARD_STATUS 0x0032
+#define QMI_UIM_EVENT_CARD_STATUS (1 << 0)
+
+enum sim_timers {
+	N_POWER_ON = 1,
+	N_POWER_READ,
+};
+
 // move the sim configuration
 // child fsm
 // what happens when the sim goes down?
@@ -95,10 +107,37 @@ static int _tx_uim_read_transparent_file(struct modem *modem, struct qmi_service
 	return tx_uim_read_transparent_file(modem, uim, cb, file->file_id, &path[0], file->path_n * 2);
 }
 
+static void uim_card_status_ind_cb(struct qmi_service *service, struct qmi_msg *msg, void *data)
+{
+	struct modem *modem = data;
+
+	osmo_fsm_inst_dispatch(modem->sim.fi, SIM_EV_RX_UIM_CARD_CHANGED, NULL);
+}
+
+static void uim_register_events_cb(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg)
+{
+	struct modem *modem = req->cb_data;
+
+	/* without it a card change is only seen at the next up */
+	if (req->ret)
+		modem_log(modem, LOGL_INFO, "No UIM card status indications: %d/%s.", req->ret,
+			  uqmid_error_str(req->ret));
+}
+
 static void sim_st_idle(struct osmo_fsm_inst *fi, uint32_t event, void *data)
 {
+	struct modem *modem = fi->priv;
+	struct qmi_service *uim;
+
 	switch (event) {
 	case SIM_EV_REQ_START:
+		modem->sim.power_cycled = false;
+		uim = uqmi_service_find(modem->qmi, QMI_SERVICE_UIM);
+		if (uim && modem->sim.use_uim) {
+			uqmi_service_remove_indication(uim, QMI_UIM_IND_CARD_STATUS, uim_card_status_ind_cb, modem);
+			uqmi_service_register_indication(uim, QMI_UIM_IND_CARD_STATUS, uim_card_status_ind_cb, modem);
+			tx_uim_register_events(modem, uim, uim_register_events_cb, QMI_UIM_EVENT_CARD_STATUS);
+		}
 		osmo_fsm_inst_state_chg(fi, SIM_ST_GET_INFO, SIM_DEFAULT_TIMEOUT_S, 0);
 		break;
 	default:
@@ -177,6 +216,7 @@ static void uim_get_card_status_cb(struct qmi_service *service, struct qmi_reque
 	struct modem *modem = req->cb_data;
 	int ret = 0, i = 0, found = 0;
 	bool found_card_state = false;
+	bool card_error = false;
 
 	if (req->ret) {
 		modem_log(modem, LOGL_INFO, "Failed to get card status %d/%s.", req->ret, uqmid_error_str(req->ret));
@@ -194,6 +234,8 @@ static void uim_get_card_status_cb(struct qmi_service *service, struct qmi_reque
 
 	for (i = 0; i < res.data.card_status.cards_n; ++i) {
 		found_card_state = true;
+		if (res.data.card_status.cards[i].card_state == QMI_UIM_CARD_STATE_ERROR)
+			card_error = true;
 		if (res.data.card_status.cards[i].card_state != QMI_UIM_CARD_STATE_PRESENT)
 			continue;
 
@@ -201,6 +243,11 @@ static void uim_get_card_status_cb(struct qmi_service *service, struct qmi_reque
 			/* TODO: We should prioritize the USIM application. If not found, fallback to SIM -> ISIM -> CSIM */
 			if (res.data.card_status.cards[i].applications[j].type == QMI_UIM_CARD_APPLICATION_TYPE_UNKNOWN)
 				continue;
+			/* qmi.sh power cycles a SIM stuck in this state */
+			if (res.data.card_status.cards[i].applications[j].state == QMI_UIM_CARD_APPLICATION_STATE_ILLEGAL) {
+				card_error = true;
+				continue;
+			}
 
 			modem_log(modem, LOGL_INFO, "Found valid card application type %x",
 				  res.data.card_status.cards[i].applications[j].type);
@@ -229,7 +276,8 @@ static void uim_get_card_status_cb(struct qmi_service *service, struct qmi_reque
 	}
 
 	if (found_card_state) {
-		osmo_fsm_inst_dispatch(modem->sim.fi, SIM_EV_RX_UIM_NO_UIM_FOUND, (void *) 1);
+		/* 1: no card, 2: a card that is in error or illegal */
+		osmo_fsm_inst_dispatch(modem->sim.fi, SIM_EV_RX_UIM_NO_UIM_FOUND, (void *)(long)(card_error ? 2 : 1));
 	} else {
 		modem_log(modem, LOGL_INFO, "Failed to find a valid UIM in get_status. Failing UIM.");
 		osmo_fsm_inst_dispatch(modem->sim.fi, SIM_EV_RX_UIM_FAILED, NULL);
@@ -317,9 +365,16 @@ static void sim_st_get_info(struct osmo_fsm_inst *fi, uint32_t event, void *_dat
 			if (data == 0)
 				uqmi_service_send_simple(uim, qmi_set_uim_get_card_status_request, uim_get_card_status_cb,
 							 modem);
-			/* Get Card Status also failed to get one */
-			else if (data == 1)
-				osmo_fsm_inst_state_chg(fi, SIM_ST_FAIL_NO_SIM_PRESENT, 0, 0);
+			/* Get Card Status found no usable card: power cycle once */
+			else {
+				modem->sim.card_error = data == 2;
+				if (!modem->sim.power_cycled)
+					osmo_fsm_inst_state_chg(fi, SIM_ST_POWER_CYCLE, 0, 0);
+				else if (modem->sim.card_error)
+					osmo_fsm_inst_state_chg(fi, SIM_ST_FAILED, 0, 0);
+				else
+					osmo_fsm_inst_state_chg(fi, SIM_ST_FAIL_NO_SIM_PRESENT, 0, 0);
+			}
 		}
 		break;
 	case SIM_EV_RX_UIM_FAILED:
@@ -530,7 +585,12 @@ static void sim_st_ready_on_enter(struct osmo_fsm_inst *fi, uint32_t old_state)
 {
 	struct modem *modem = fi->priv;
 
-	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_REQ_SIM_READY, NULL);
+	/* a later card problem gets its own power cycle */
+	modem->sim.power_cycled = false;
+
+	/* a card read again while the modem is past WAIT_UIM changes nothing there */
+	if (modem->fi->state == MODEM_ST_WAIT_UIM)
+		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_REQ_SIM_READY, NULL);
 }
 
 static void sim_st_ready(struct osmo_fsm_inst *fi, uint32_t event, void *data)
@@ -563,6 +623,50 @@ static void sim_st_fail_no_sim_present(struct osmo_fsm_inst *fi, uint32_t event,
 {
 }
 
+static void uim_power_cb(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg)
+{
+	struct modem *modem = req->cb_data;
+
+	if (req->ret) {
+		modem_log(modem, LOGL_ERROR, "Failed to power the SIM slot %s: %d/%s.",
+			  le16_to_cpu(req->msg->svc.message) == 0x0031 ? "on" : "off", req->ret,
+			  uqmid_error_str(req->ret));
+		osmo_fsm_inst_dispatch(modem->sim.fi, SIM_EV_RX_FAILED, NULL);
+		return;
+	}
+
+	osmo_fsm_inst_dispatch(modem->sim.fi, SIM_EV_RX_SUCCEED, (void *)(long)le16_to_cpu(msg->svc.message));
+}
+
+static void sim_st_power_cycle_on_enter(struct osmo_fsm_inst *fi, uint32_t old_state)
+{
+	struct modem *modem = fi->priv;
+	struct qmi_service *uim = uqmi_service_find(modem->qmi, QMI_SERVICE_UIM);
+
+	modem->sim.power_cycled = true;
+	modem_log(modem, LOGL_INFO, "No usable SIM: power cycling slot %d", SIM_POWER_SLOT);
+	if (!uim || tx_uim_power(modem, uim, uim_power_cb, SIM_POWER_SLOT, false))
+		osmo_fsm_inst_dispatch(fi, SIM_EV_RX_FAILED, NULL);
+}
+
+static void sim_st_power_cycle(struct osmo_fsm_inst *fi, uint32_t event, void *data)
+{
+	struct modem *modem = fi->priv;
+	long msg = (long) data;
+
+	switch (event) {
+	case SIM_EV_RX_SUCCEED:
+		/* power off done: wait, then power on; power on done: let the card start */
+		fi->T = msg == 0x0030 ? N_POWER_ON : N_POWER_READ;
+		osmo_timer_schedule(&fi->timer, msg == 0x0030 ? T_POWER_OFF_S : T_POWER_ON_S, 0);
+		break;
+	case SIM_EV_RX_FAILED:
+		/* the modem can't power cycle the slot: report the card as it was */
+		osmo_fsm_inst_state_chg(fi, modem->sim.card_error ? SIM_ST_FAILED : SIM_ST_FAIL_NO_SIM_PRESENT, 0, 0);
+		break;
+	}
+}
+
 static void sim_st_failed(struct osmo_fsm_inst *fi, uint32_t event, void *data)
 {
 }
@@ -587,10 +691,19 @@ static void sim_st_destroy(struct osmo_fsm_inst *fi, uint32_t event, void *data)
 
 static int sim_fsm_timer_cb(struct osmo_fsm_inst *fi)
 {
-	// struct modem *modem = fi->priv;
-	// struct qmi_service *service;
+	struct modem *modem = fi->priv;
+	struct qmi_service *uim;
 
 	switch (fi->state) {
+	case SIM_ST_POWER_CYCLE:
+		if (fi->T == N_POWER_READ) {
+			osmo_fsm_inst_state_chg(fi, SIM_ST_GET_INFO, SIM_DEFAULT_TIMEOUT_S, 0);
+			break;
+		}
+		uim = uqmi_service_find(modem->qmi, QMI_SERVICE_UIM);
+		if (!uim || tx_uim_power(modem, uim, uim_power_cb, SIM_POWER_SLOT, true))
+			osmo_fsm_inst_dispatch(fi, SIM_EV_RX_FAILED, NULL);
+		break;
 	default:
 		switch (fi->T) {
 		default:
@@ -616,6 +729,27 @@ static void sim_fsm_allstate_action(struct osmo_fsm_inst *fi, uint32_t event, vo
 		modem->sim.state = UQMI_SIM_UNKNOWN;
 		osmo_fsm_inst_state_chg(fi, SIM_ST_IDLE, 0, 0);
 		break;
+	case SIM_EV_REQ_RETRY:
+		/* up after the SIM was given up: check it again, with a power cycle */
+		if (fi->state != SIM_ST_FAIL_NO_SIM_PRESENT && fi->state != SIM_ST_FAILED)
+			break;
+		modem->sim.power_cycled = false;
+		osmo_fsm_inst_state_chg(fi, SIM_ST_GET_INFO, SIM_DEFAULT_TIMEOUT_S, 0);
+		break;
+	case SIM_EV_RX_UIM_CARD_CHANGED:
+		/* read the card again unless a check is already under way */
+		switch (fi->state) {
+		case SIM_ST_READY:
+		case SIM_ST_FAIL_PIN_REQUIRED:
+		case SIM_ST_FAIL_PUK_REQUIRED:
+		case SIM_ST_FAIL_NO_SIM_PRESENT:
+		case SIM_ST_FAILED:
+			osmo_fsm_inst_state_chg(fi, SIM_ST_GET_INFO, SIM_DEFAULT_TIMEOUT_S, 0);
+			break;
+		default:
+			break;
+		}
+		break;
 	}
 }
 
@@ -624,6 +758,8 @@ static const struct value_string sim_event_names[] = {
 	{ SIM_EV_REQ_CONFIGURED,		"REQ_CONFIGURED" },
 	{ SIM_EV_REQ_DESTROY,		"REQ_DESTROY" },
 	{ SIM_EV_REQ_RESET,		"REQ_RESET" },
+	{ SIM_EV_REQ_RETRY,		"REQ_RETRY" },
+	{ SIM_EV_RX_UIM_CARD_CHANGED,	"RX_UIM_CARD_CHANGED" },
 	{ SIM_EV_RX_UIM_FAILED,		"RX_UIM_FAILED" },
 	{ SIM_EV_RX_UIM_GET_SLOT_FAILED,	"RX_UIM_GET_SLOT_FAILED" },
 	{ SIM_EV_RX_UIM_NO_UIM_FOUND,	"RX_UIM_NO_UIM_FOUND" },
@@ -664,6 +800,7 @@ static const struct osmo_fsm_state sim_states[] = {
 				  S(SIM_ST_READY) |
 				  S(SIM_ST_CHV_PIN) |
 				  S(SIM_ST_CHV_PUK) |
+				  S(SIM_ST_POWER_CYCLE) |
 				  S(SIM_ST_FAIL_NO_SIM_PRESENT) |
 				  S(SIM_ST_FAILED) |
 				  S(SIM_ST_DESTROY),
@@ -718,6 +855,14 @@ static const struct osmo_fsm_state sim_states[] = {
 		.name = "FAILED",
 		.action = sim_st_failed,
 	},
+	[SIM_ST_POWER_CYCLE] = {
+		.in_event_mask = S(SIM_EV_RX_SUCCEED) | S(SIM_EV_RX_FAILED),
+		.out_state_mask = S(SIM_ST_IDLE) | S(SIM_ST_DESTROY) | S(SIM_ST_GET_INFO) | S(SIM_ST_FAILED)
+				  | S(SIM_ST_FAIL_NO_SIM_PRESENT),
+		.name = "POWER_CYCLE",
+		.onenter = sim_st_power_cycle_on_enter,
+		.action = sim_st_power_cycle,
+	},
 	[SIM_ST_DESTROY] = {
 		.in_event_mask = 0,
 		.out_state_mask = 0,
@@ -749,20 +894,51 @@ static const char *sim_event_state(uint32_t state)
 	}
 }
 
+/* last_error while the SIM keeps the modem waiting, see docs/ubus-api.md */
+static const char *sim_error(uint32_t state)
+{
+	switch (state) {
+	case SIM_ST_FAIL_NO_SIM_PRESENT:
+		return "No SIM";
+	case SIM_ST_FAILED:
+		return "SIM error";
+	case SIM_ST_FAIL_PIN_REQUIRED:
+		return "PIN required";
+	case SIM_ST_FAIL_PUK_REQUIRED:
+	case SIM_ST_NO_PIN_TRIES_LEFT:
+		return "PUK required";
+	default:
+		return NULL;
+	}
+}
+
 static void sim_fsm_state_chg_cb(struct osmo_fsm_inst *fi, uint32_t old_state)
 {
 	struct modem *modem = fi->priv;
 	const char *state = sim_event_state(fi->state);
+	const char *error = sim_error(fi->state);
 
-	if (state && state != sim_event_state(old_state))
+	/* a card read again in the same state is no news */
+	if (state && state != modem->sim.event_state) {
+		modem->sim.event_state = state;
 		uqmid_ubus_sim_event(modem, state);
+	}
+
+	if (error) {
+		uqmid_modem_set_last_error(modem, error);
+		modem->sim.error_set = true;
+	} else if (fi->state == SIM_ST_READY && modem->sim.error_set) {
+		uqmid_modem_set_last_error(modem, NULL);
+		modem->sim.error_set = false;
+	}
 }
 
 static struct osmo_fsm sim_fsm = {
 	.name = "SIM",
 	.states = sim_states,
 	.num_states = ARRAY_SIZE(sim_states),
-	.allstate_event_mask = S(SIM_EV_REQ_DESTROY) | S(SIM_EV_REQ_RESET),
+	.allstate_event_mask = S(SIM_EV_REQ_DESTROY) | S(SIM_EV_REQ_RESET) | S(SIM_EV_REQ_RETRY)
+			       | S(SIM_EV_RX_UIM_CARD_CHANGED),
 	.allstate_action = sim_fsm_allstate_action,
 	.state_chg_cb = sim_fsm_state_chg_cb,
 	.timer_cb = sim_fsm_timer_cb,

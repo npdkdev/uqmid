@@ -243,6 +243,9 @@ uqmid_modem_up(struct modem *modem)
 
 	modem->want_up = true;
 	modem->backoff = 0;
+	/* like ifup with qmi.sh: look at a missing or broken SIM again */
+	if (modem->sim.fi)
+		osmo_fsm_inst_dispatch(modem->sim.fi, SIM_EV_REQ_RETRY, NULL);
 	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_REQ_UP, NULL);
 	return 0;
 }
