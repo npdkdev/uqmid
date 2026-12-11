@@ -37,6 +37,10 @@
 	__uqmi_command(dms_get_imsi, get-imsi, no, QMI_SERVICE_DMS), \
 	__uqmi_command(dms_get_imei, get-imei, no, QMI_SERVICE_DMS), \
 	__uqmi_command(dms_get_msisdn, get-msisdn, no, QMI_SERVICE_DMS), \
+	__uqmi_command(dms_get_ids, get-ids, no, QMI_SERVICE_DMS), \
+	__uqmi_command(dms_get_model, get-model, no, QMI_SERVICE_DMS), \
+	__uqmi_command(dms_get_revision, get-revision, no, QMI_SERVICE_DMS), \
+	__uqmi_command(dms_get_manufacturer, get-manufacturer, no, QMI_SERVICE_DMS), \
 	__uqmi_command(dms_get_operating_mode, get-device-operating-mode, no, QMI_SERVICE_DMS), \
 	__uqmi_command(dms_set_operating_mode, set-device-operating-mode, required, QMI_SERVICE_DMS), \
 	__uqmi_command(dms_reset, reset-dms, no, QMI_SERVICE_DMS), \
@@ -67,6 +71,10 @@
 		"  --get-imsi:                       Get International Mobile Subscriber ID\n" \
 		"  --get-imei:                       Get International Mobile Equipment ID\n" \
 		"  --get-msisdn:                     Get the MSISDN (telephone number)\n" \
+		"  --get-ids:                        Get the ESN, IMEI, MEID and IMEISV\n" \
+		"  --get-model:                      Get the model\n" \
+		"  --get-revision:                   Get the firmware revision\n" \
+		"  --get-manufacturer:               Get the manufacturer\n" \
 		"  --reset-dms:                      Reset the DMS service\n" \
 		"  --get-device-operating-mode       Get the device operating mode\n" \
 		"  --set-device-operating-mode <m>   Set the device operating mode\n" \

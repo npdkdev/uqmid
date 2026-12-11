@@ -24,6 +24,7 @@
 #include "services.h"
 #include "wwan.h"
 #include "ubus.h"
+#include "events.h"
 
 #define S(x) (1 << (x))
 
@@ -583,20 +584,64 @@ static void wds_get_profile_list_cb(struct qmi_service *service, struct qmi_requ
 		if (type != QMI_WDS_PROFILE_TYPE_3GPP)
 			continue;
 
+		/* the first one; the loop used to keep the last */
 		err = 0;
-		/* we're taking the first one and ignoring the rest for now */
 		modem_log(modem, LOGL_INFO, "Found profile id %d", idx);
 		modem->qmi->wds.profile_id = idx;
 		modem->qmi->wds.valid = 1;
+		break;
 	}
 
 	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_GET_PROFILE_LIST, (void *)err);
+}
+
+/* the configured pdptype asks for this family */
+static bool family_wanted(struct modem *modem, int idx)
+{
+	uint8_t pdp = modem->config.pdp_type;
+
+	if (idx == MODEM_BEARER_IPV4)
+		return pdp != QMI_WDS_PDP_TYPE_IPV6;
+	return pdp == QMI_WDS_PDP_TYPE_IPV6 || pdp == QMI_WDS_PDP_TYPE_IPV4_OR_IPV6;
+}
+
+/* configure's profile of a family, 0 when none is configured */
+static uint8_t family_profile(struct modem *modem, int idx)
+{
+	if (idx == MODEM_BEARER_IPV6 && modem->config.v6profile)
+		return modem->config.v6profile;
+	return modem->config.profile;
+}
+
+static const char *family_apn(struct modem *modem, int idx)
+{
+	if (idx == MODEM_BEARER_IPV6 && modem->config.v6apn)
+		return modem->config.v6apn;
+	return modem->config.apn;
+}
+
+/* the first wanted family without a configured profile: it uses the modem's
+ * first 3GPP profile, which uqmid writes; -1 when there is none */
+static int family_of_modified_profile(struct modem *modem)
+{
+	int idx;
+
+	for (idx = 0; idx < __MODEM_BEARER_MAX; idx++)
+		if (family_wanted(modem, idx) && !family_profile(modem, idx))
+			return idx;
+	return -1;
 }
 
 static void modem_st_configure_modem_onenter(struct osmo_fsm_inst *fi, uint32_t old_state)
 {
 	struct modem *modem = fi->priv;
 	struct qmi_service *wds = uqmi_service_find(modem->qmi, QMI_SERVICE_WDS);
+
+	/* configured profiles are used as the modem keeps them */
+	if (family_of_modified_profile(modem) < 0) {
+		osmo_fsm_inst_state_chg(fi, MODEM_ST_CONFIGURE_KERNEL, T_DEFAULT_S, 0);
+		return;
+	}
 
 	/* the IP family of each session is set on its client in START_IFACE */
 	tx_wds_get_profile_list(modem, wds, wds_get_profile_list_cb);
@@ -620,8 +665,8 @@ static void modem_st_configure_modem(struct osmo_fsm_inst *fi, uint32_t event, v
 			osmo_fsm_inst_state_chg(fi, MODEM_ST_FAILED, 0, 0);
 		} else {
 			tx_wds_modify_profile(modem, wds, wds_modify_profile_cb, modem->qmi->wds.profile_id,
-					      modem->config.apn, modem->config.pdp_type, modem->config.username,
-					      modem->config.password);
+					      family_apn(modem, family_of_modified_profile(modem)),
+					      modem->config.pdp_type, modem->config.username, modem->config.password);
 		}
 		break;
 	case MODEM_EV_RX_MODIFIED_PROFILE:
@@ -752,13 +797,108 @@ static void modem_st_configure_kernel(struct osmo_fsm_inst *fi, uint32_t event, 
 	}
 }
 
-static void modem_st_poweron_onenter(struct osmo_fsm_inst *fi, uint32_t old_state)
+/* POWERON: configure's network modes, then its PLMN, then the radio on */
+static void poweron_opmode(struct modem *modem)
 {
-	struct modem *modem = fi->priv;
 	struct qmi_service *dms = uqmi_service_find(modem->qmi, QMI_SERVICE_DMS);
 
 	/* GET_MODEL checked that DMS exists */
 	uqmi_service_send_simple(dms, qmi_set_dms_get_operating_mode_request, dms_get_operating_mode_cb, modem);
+}
+
+/* the set system selection request POWERON sends; one at a time */
+static struct qmi_nas_set_system_selection_preference_request poweron_sel;
+
+static int poweron_sel_encode(struct qmi_msg *msg)
+{
+	return qmi_set_nas_set_system_selection_preference_request(msg, &poweron_sel);
+}
+
+/* to NAS; false when no answer comes (not sent and no callback) */
+static bool poweron_send(struct modem *modem, int (*encoder)(struct qmi_msg *msg), request_cb cb)
+{
+	int ret = uqmi_service_send_simple(uqmi_service_find_or_init(modem->qmi, QMI_SERVICE_NAS), encoder, cb,
+					   modem);
+
+	return ret != -1 && ret != -EINVAL;
+}
+
+static void nas_set_plmn_cb(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg)
+{
+	struct modem *modem = req->cb_data;
+
+	if (modem->fi->state != MODEM_ST_POWERON)
+		return;
+	if (req->ret || !msg) {
+		/* qmi.sh gives up too (PLMN_FAILED) */
+		uqmid_modem_set_last_error(modem, "Unable to set PLMN");
+		osmo_fsm_inst_state_chg(modem->fi, MODEM_ST_FAILED, 0, 0);
+		return;
+	}
+	poweron_opmode(modem);
+}
+
+/* as qmi.sh: the PLMN is set only when the modem has another one */
+static void nas_get_plmn_cb(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg)
+{
+	struct modem *modem = req->cb_data;
+	struct modem_config *cfg = &modem->config;
+	struct qmi_nas_get_system_selection_preference_response res = {};
+	bool manual = cfg->plmn == MODEM_PLMN_MANUAL;
+
+	if (modem->fi->state != MODEM_ST_POWERON)
+		return;
+
+	if (!req->ret && msg && !qmi_parse_nas_get_system_selection_preference_response(msg, &res) &&
+	    res.set.network_selection_preference && res.data.network_selection_preference == manual &&
+	    (!manual || (res.set.manual_network_selection && res.data.manual_network_selection.mcc == cfg->mcc &&
+			 res.data.manual_network_selection.mnc == cfg->mnc &&
+			 res.data.manual_network_selection.includes_pcs_digit == cfg->plmn_3digit_mnc))) {
+		poweron_opmode(modem);
+		return;
+	}
+
+	/* the modes are sent */
+	poweron_sel.set.mode_preference = 0;
+	poweron_sel.set.network_selection_preference = 1;
+	poweron_sel.data.network_selection_preference.mode = manual;
+	if (manual) {
+		poweron_sel.data.network_selection_preference.mcc = cfg->mcc;
+		poweron_sel.data.network_selection_preference.mnc = cfg->mnc;
+		if (cfg->plmn_3digit_mnc)
+			qmi_set(&poweron_sel, mnc_pcs_digit_include_status, true);
+	}
+	if (!poweron_send(modem, poweron_sel_encode, nas_set_plmn_cb))
+		poweron_opmode(modem);
+}
+
+static void poweron_plmn(struct modem *modem)
+{
+	if (modem->config.plmn == MODEM_PLMN_KEEP ||
+	    !poweron_send(modem, qmi_set_nas_get_system_selection_preference_request, nas_get_plmn_cb))
+		poweron_opmode(modem);
+}
+
+static void nas_set_modes_cb(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg)
+{
+	struct modem *modem = req->cb_data;
+
+	if (modem->fi->state != MODEM_ST_POWERON)
+		return;
+	/* qmi.sh goes on too */
+	if (req->ret || !msg)
+		modem_log(modem, LOGL_ERROR, "Unable to set network modes");
+	poweron_plmn(modem);
+}
+
+static void modem_st_poweron_onenter(struct osmo_fsm_inst *fi, uint32_t old_state)
+{
+	struct modem *modem = fi->priv;
+
+	memset(&poweron_sel, 0, sizeof(poweron_sel));
+	qmi_set(&poweron_sel, mode_preference, modem->config.modes);
+	if (!modem->config.modes || !poweron_send(modem, poweron_sel_encode, nas_set_modes_cb))
+		poweron_plmn(modem);
 }
 static void modem_st_poweron(struct osmo_fsm_inst *fi, uint32_t event, void *data)
 {
@@ -790,6 +930,26 @@ static void subscribe_result_cb(struct qmi_service *service, struct qmi_request 
 	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_SUBSCRIBED, (void *)(long)le16_to_cpu(req->msg->svc.message));
 }
 
+/* the registration state of a serving system answer or indication */
+static void nas_registration_state(struct modem *modem, uint8_t state)
+{
+	modem_log(modem, LOGL_INFO, "Network registration state %d", state);
+
+	switch (state) {
+	case QMI_NAS_REGISTRATION_STATE_REGISTERED:
+		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_REGISTERED, NULL);
+		return;
+	case QMI_NAS_REGISTRATION_STATE_NOT_REGISTERED:
+	case QMI_NAS_REGISTRATION_STATE_UNKNOWN:
+	case QMI_NAS_REGISTRATION_STATE_REGISTRATION_DENIED:
+		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_UNREGISTERED, NULL);
+		return;
+	case QMI_NAS_REGISTRATION_STATE_NOT_REGISTERED_SEARCHING:
+		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_SEARCHING, NULL);
+		return;
+	}
+}
+
 static void get_serving_system_cb(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg)
 {
 	struct modem *modem = req->cb_data;
@@ -815,21 +975,20 @@ static void get_serving_system_cb(struct qmi_service *service, struct qmi_reques
 		return;
 	}
 
-	modem_log(modem, LOGL_INFO, "Network registration state %d", res.data.serving_system.registration_state);
+	nas_registration_state(modem, res.data.serving_system.registration_state);
+}
 
-	switch (res.data.serving_system.registration_state) {
-	case QMI_NAS_REGISTRATION_STATE_REGISTERED:
-		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_REGISTERED, NULL);
-		return;
-	case QMI_NAS_REGISTRATION_STATE_NOT_REGISTERED:
-	case QMI_NAS_REGISTRATION_STATE_UNKNOWN:
-	case QMI_NAS_REGISTRATION_STATE_REGISTRATION_DENIED:
-		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_UNREGISTERED, NULL);
-		return;
-	case QMI_NAS_REGISTRATION_STATE_NOT_REGISTERED_SEARCHING:
-		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_SEARCHING, NULL);
-		return;
-	}
+#define QMI_NAS_IND_SERVING_SYSTEM 0x0024
+
+/* NAS serving system indication: the serving_system event, and while the
+ * modem searches a network, its registration state (no wait for the poll) */
+static void nas_serving_system_ind_cb(struct qmi_service *service, struct qmi_msg *msg, void *data)
+{
+	struct modem *modem = data;
+	int state = uqmid_events_serving_system(modem, msg);
+
+	if (modem->fi->state == MODEM_ST_NETSEARCH && state >= 0)
+		nas_registration_state(modem, state);
 }
 
 static void nas_force_search_cb(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg)
@@ -848,12 +1007,23 @@ static void modem_st_netsearch_onenter(struct osmo_fsm_inst *fi, uint32_t old_st
 {
 	struct modem *modem = fi->priv;
 	struct qmi_service *nas = uqmi_service_find(modem->qmi, QMI_SERVICE_NAS);
-	tx_nas_subscribe_nas_events(modem, nas, 1, subscribe_result_cb);
+
+	modem->netsearch_waited = 0;
+
+	/* no NAS: the poll in the timer says so */
+	if (!nas)
+		return;
+
+	/* the serving_system event and the subscribed ones (docs/ubus-api.md) */
+	uqmi_service_remove_indication(nas, QMI_NAS_IND_SERVING_SYSTEM, nas_serving_system_ind_cb, modem);
+	uqmi_service_register_indication(nas, QMI_NAS_IND_SERVING_SYSTEM, nas_serving_system_ind_cb, modem);
+	uqmid_events_modem_ready(modem, nas, subscribe_result_cb);
 }
 
 static void modem_st_netsearch(struct osmo_fsm_inst *fi, uint32_t event, void *data)
 {
-	/* polls serving system; the indication comes with the events (phase 5) */
+	/* polls serving system every 5 s; a serving system indication
+	 * (nas_serving_system_ind_cb) does not wait for the poll */
 	struct modem *modem = fi->priv;
 	struct qmi_service *nas = uqmi_service_find(modem->qmi, QMI_SERVICE_NAS);
 
@@ -1032,9 +1202,10 @@ static void wds_stop_network_cb(struct qmi_service *service, struct qmi_request 
 static void wds_start_bearer(struct modem *modem, int idx)
 {
 	uint8_t family = idx == MODEM_BEARER_IPV6 ? QMI_WDS_IP_FAMILY_IPV6 : QMI_WDS_IP_FAMILY_IPV4;
+	uint8_t profile = family_profile(modem, idx);
 
-	if (tx_wds_start_network(modem, bearer_wds(modem, idx), wds_start_network_cb, modem->qmi->wds.profile_id,
-				 family)) {
+	if (tx_wds_start_network(modem, bearer_wds(modem, idx), wds_start_network_cb,
+				 profile ? profile : modem->qmi->wds.profile_id, family, family_apn(modem, idx))) {
 		modem->bearer[idx].start_err = QMI_ERROR_INVALID_DATA;
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_STARTED, (void *)(long)idx);
 	}
@@ -1087,12 +1258,11 @@ static void modem_st_start_iface_onenter(struct osmo_fsm_inst *fi, uint32_t old_
 {
 	struct modem *modem = fi->priv;
 	struct qmi_wds_set_ip_family_request family_req = {};
-	uint8_t pdp = modem->config.pdp_type;
 	int idx;
 
 	modem_bearer_clear(modem);
-	modem->bearer[MODEM_BEARER_IPV4].wanted = pdp != QMI_WDS_PDP_TYPE_IPV6;
-	modem->bearer[MODEM_BEARER_IPV6].wanted = pdp == QMI_WDS_PDP_TYPE_IPV6 || pdp == QMI_WDS_PDP_TYPE_IPV4_OR_IPV6;
+	for (idx = 0; idx < __MODEM_BEARER_MAX; idx++)
+		modem->bearer[idx].wanted = family_wanted(modem, idx);
 	modem->starts_pending = 0;
 
 	for (idx = 0; idx < __MODEM_BEARER_MAX; idx++) {
@@ -1367,6 +1537,14 @@ static int modem_fsm_timer_cb(struct osmo_fsm_inst *fi)
 					 modem);
 		break;
 	case MODEM_ST_NETSEARCH:
+		/* configure's timeout, counted at each poll while up asks for a
+		 * session, as qmi.sh counts from ifup */
+		modem->netsearch_waited = modem->want_up ? modem->netsearch_waited + NAS_SERVICE_POLL_TIMEOUT_S : 0;
+		if (modem->config.timeout && modem->netsearch_waited >= modem->config.timeout) {
+			uqmid_modem_set_last_error(modem, "Network registration failed");
+			osmo_fsm_inst_state_chg(fi, MODEM_ST_FAILED, 0, 0);
+			break;
+		}
 		service = uqmi_service_find(modem->qmi, QMI_SERVICE_NAS);
 		if (!service) {
 			modem_log(modem, LOGL_ERROR, "NAS service doesn't exist");
@@ -1419,6 +1597,10 @@ static void modem_fsm_allstate_action(struct osmo_fsm_inst *fi, uint32_t event, 
 			osmo_timer_del(&fi->timer);
 			modem->reconnect_pending = false;
 			osmo_fsm_inst_state_chg(fi, MODEM_ST_START_IFACE, 0, 0);
+			break;
+		case MODEM_ST_FAILED:
+			/* start over, as an ifup runs qmi.sh from the start */
+			osmo_fsm_inst_state_chg(fi, MODEM_ST_RESYNC, T_SYNC_S, N_FAILURE);
 			break;
 		default:
 			/* the states on the way to REGISTERED look at want_up */
@@ -1534,7 +1716,7 @@ static const struct osmo_fsm_state modem_states[] = {
 		.in_event_mask = S(MODEM_EV_RX_POWEROFF)
 				 | S(MODEM_EV_RX_POWERON)
 				 | S(MODEM_EV_RX_POWERSET),
-		.out_state_mask = S(MODEM_ST_NETSEARCH) | LIFECYCLE_STATES,
+		.out_state_mask = S(MODEM_ST_NETSEARCH) | S(MODEM_ST_FAILED) | LIFECYCLE_STATES,
 		.name = "POWERON",
 		.action = modem_st_poweron,
 		.onenter = modem_st_poweron_onenter,
@@ -1546,7 +1728,7 @@ static const struct osmo_fsm_state modem_states[] = {
 				 | S(MODEM_EV_RX_FAILED)
 				 | S(MODEM_EV_RX_SUBSCRIBED)
 				 | S(MODEM_EV_RX_SUBSCRIBE_FAILED),
-		.out_state_mask = S(MODEM_ST_REGISTERED) | LIFECYCLE_STATES,
+		.out_state_mask = S(MODEM_ST_REGISTERED) | S(MODEM_ST_FAILED) | LIFECYCLE_STATES,
 		.name = "NETSEARCH",
 		.action = modem_st_netsearch,
 		.onenter = modem_st_netsearch_onenter,

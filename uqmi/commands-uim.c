@@ -19,6 +19,8 @@
  * Boston, MA 02110-1301 USA.
  */
 
+#include <ctype.h>
+
 #include "qmi-message.h"
 
 static int uim_slot UQMI_CMD_STATE = 0;
@@ -319,5 +321,92 @@ cmd_uim_send_apdu_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct q
 	}
 
 	qmi_set_uim_send_apdu_request(msg, &data);
+	return QMI_CMD_REQUEST;
+}
+
+static uint8_t file_path[16] UQMI_CMD_STATE;
+static int file_path_n UQMI_CMD_STATE = -1;
+
+#define cmd_uim_file_path_cb no_cb
+static enum qmi_cmd_result
+cmd_uim_file_path_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg, char *arg)
+{
+	int len = strlen(arg);
+
+	/* file ids of 4 hex digits, from the MF; each id goes little endian */
+	if (!len || len % 4 || len > sizeof(file_path) * 2 ||
+	    !uqmi_hexstring_parse(file_path, (uint8_t *)arg, len)) {
+		uqmi_add_error("Invalid UIM file path");
+		return QMI_CMD_EXIT;
+	}
+
+	file_path_n = len / 2;
+	for (int i = 0; i < file_path_n; i += 2) {
+		uint8_t hi = file_path[i];
+
+		file_path[i] = file_path[i + 1];
+		file_path[i + 1] = hi;
+	}
+
+	return QMI_CMD_DONE;
+}
+
+static void cmd_uim_read_transparent_cb(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg)
+{
+	struct qmi_uim_read_transparent_response res;
+	char *hexstr;
+	void *c;
+
+	qmi_parse_uim_read_transparent_response(msg, &res);
+
+	hexstr = calloc(1, res.data.read_result_n * 2 + 1);
+	if (!hexstr)
+		return;
+
+	uqmi_hexstring_create((uint8_t *)hexstr, res.data.read_result, res.data.read_result_n);
+
+	c = blobmsg_open_table(&status, NULL);
+	blobmsg_add_string(&status, "data", hexstr);
+	if (res.set.card_result) {
+		blobmsg_add_u32(&status, "sw1", res.data.card_result.sw1);
+		blobmsg_add_u32(&status, "sw2", res.data.card_result.sw2);
+	}
+	blobmsg_close_table(&status, c);
+
+	free(hexstr);
+}
+
+static enum qmi_cmd_result
+cmd_uim_read_transparent_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg, char *arg)
+{
+	char *err;
+	unsigned long file_id = strtoul(arg, &err, 16);
+	struct qmi_uim_read_transparent_request data = {
+		/* card session of the slot, or the primary GW application */
+		QMI_INIT_SEQUENCE(session,
+			.session_type = uim_slot ? QMI_UIM_SESSION_TYPE_CARD_SLOT_1 + uim_slot - 1 :
+						   QMI_UIM_SESSION_TYPE_PRIMARY_GW_PROVISIONING,
+		),
+		QMI_INIT_SEQUENCE(file,
+			.file_id = file_id,
+			.file_path_n = file_path_n,
+			.file_path = file_path,
+		),
+		/* offset 0, length 0: the whole file */
+		QMI_INIT_SEQUENCE(read_information),
+	};
+
+	/* strtoul would also take a sign or leading blanks */
+	if (!isxdigit((unsigned char)*arg) || *err || file_id > 0xffff) {
+		uqmi_add_error("Invalid file ID");
+		return QMI_CMD_EXIT;
+	}
+
+	if (file_path_n < 0) {
+		uqmi_add_error("UIM file path not set. Use --uim-file-path <path> to set it.");
+		return QMI_CMD_EXIT;
+	}
+
+	qmi_set_uim_read_transparent_request(msg, &data);
 	return QMI_CMD_REQUEST;
 }
