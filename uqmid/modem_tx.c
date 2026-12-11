@@ -302,8 +302,9 @@ int tx_uim_unblock_pin(struct modem *modem, struct qmi_service *uim, request_cb 
 	puk_request.data.info.new_pin = new_pin_value;
 	puk_request.data.info.puk = puk_value;
 
-	/* FIXME: test if this is ok and not QMI_UIM_SESSION_TYPE_CARD_SLOT_1 */
-	puk_request.data.session.session_type = 0;
+	/* the session uqmi --uim-verify-pin1 uses, which qmi.sh relies on */
+	puk_request.set.session = 1;
+	puk_request.data.session.session_type = QMI_UIM_SESSION_TYPE_CARD_SLOT_1;
 	puk_request.data.session.application_identifier_n = 0;
 	puk_request.data.session.application_identifier = NULL;
 
@@ -333,14 +334,62 @@ int tx_uim_verify_pin(struct modem *modem, struct qmi_service *uim, request_cb c
 
 
 	pin_request.set.session = 1;
-	/* FIXME: test if this is ok and not QMI_UIM_SESSION_TYPE_CARD_SLOT_1 */
-	pin_request.data.session.session_type = 0;
+	/* the session uqmi --uim-verify-pin1 uses, which qmi.sh relies on */
+	pin_request.data.session.session_type = QMI_UIM_SESSION_TYPE_CARD_SLOT_1;
 	pin_request.data.session.application_identifier_n = 0;
 	pin_request.data.session.application_identifier = NULL;
 
 	int ret = qmi_set_uim_verify_pin_request(msg, &pin_request);
 	if (ret) {
 		LOG_ERROR("Failed to encode verify_pin_request");
+		return 1;
+	}
+
+	req->msg = msg;
+	req->cb = cb;
+	req->cb_data = modem;
+	return uqmi_service_send_msg(uim, req);
+}
+
+/* Power a SIM slot off or on (slot counts from 1). */
+int tx_uim_power(struct modem *modem, struct qmi_service *uim, request_cb cb, uint8_t slot, bool on)
+{
+	struct qmi_request *req = talloc_zero(uim, struct qmi_request);
+	struct qmi_msg *msg = talloc_zero_size(req, 1024);
+	int ret;
+
+	if (on) {
+		struct qmi_uim_power_on_sim_request power_req = {};
+		qmi_set(&power_req, slot, slot);
+		ret = qmi_set_uim_power_on_sim_request(msg, &power_req);
+	} else {
+		struct qmi_uim_power_off_sim_request power_req = {};
+		qmi_set(&power_req, slot, slot);
+		ret = qmi_set_uim_power_off_sim_request(msg, &power_req);
+	}
+	if (ret) {
+		LOG_ERROR("Failed to encode power_sim_request");
+		talloc_free(req);
+		return 1;
+	}
+
+	req->msg = msg;
+	req->cb = cb;
+	req->cb_data = modem;
+	return uqmi_service_send_msg(uim, req);
+}
+
+/* Ask for the UIM indications in event_mask (bit 0: card status). */
+int tx_uim_register_events(struct modem *modem, struct qmi_service *uim, request_cb cb, uint32_t event_mask)
+{
+	struct qmi_request *req = talloc_zero(uim, struct qmi_request);
+	struct qmi_msg *msg = talloc_zero_size(req, 1024);
+	struct qmi_uim_register_events_request events_req = {};
+
+	qmi_set(&events_req, event_registration_mask, event_mask);
+	if (qmi_set_uim_register_events_request(msg, &events_req)) {
+		LOG_ERROR("Failed to encode register_events_request");
+		talloc_free(req);
 		return 1;
 	}
 
