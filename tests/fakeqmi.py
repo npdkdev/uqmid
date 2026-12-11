@@ -1,0 +1,479 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Fake QMI device for testing uqmi and uqmid without a modem.
+
+The device is a pseudo terminal in raw mode. Its slave side is published at a
+path (a symlink, e.g. /tmp/test/cdc-wdm0) that stands in for /dev/cdc-wdm0.
+
+It answers:
+  * CTL: sync, get version info, allocate/release client id, set data format
+  * every other service from fixture files (JSON, see tests/fixtures/README.md)
+
+It can be steered at run time over a unix control socket with one JSON object
+per line, e.g. {"cmd": "vanish"}; every command gets one JSON line back.
+
+  {"cmd": "log"}                        -> {"log": [requests seen so far]}
+  {"cmd": "clear_log"}
+  {"cmd": "mute", "on": true}           stop answering anything
+  {"cmd": "drop", "service": 1, "message": 33, "count": 1}
+                                        drop the next <count> replies
+  {"cmd": "delay", "ms": 200}           delay every reply
+  {"cmd": "respond", <fixture entry>}   add or replace a reply
+  {"cmd": "indicate", "service": 1, "message": 34, "tlvs": [[1, "00"]],
+   "client": 255}                       send an indication
+  {"cmd": "vanish"}                     close the device and remove the path
+  {"cmd": "appear"}                     publish a new device at the path
+  {"cmd": "cids"}                       -> {"cids": {"<svc>": [cids]}}
+  {"cmd": "quit"}
+
+Only the Python standard library is used.
+"""
+
+import argparse
+import json
+import os
+import pty
+import select
+import socket
+import struct
+import sys
+import termios
+import time
+import tty
+
+SVC_CTL = 0
+
+CTL_SET_INSTANCE_ID = 0x0020
+CTL_GET_VERSION_INFO = 0x0021
+CTL_ALLOCATE_CID = 0x0022
+CTL_RELEASE_CID = 0x0023
+CTL_SET_DATA_FORMAT = 0x0026
+CTL_SYNC = 0x0027
+
+# CTL SDU flags
+CTL_FLAG_RESPONSE = 0x01
+CTL_FLAG_INDICATION = 0x02
+# service SDU flags
+SVC_FLAG_RESPONSE = 0x02
+SVC_FLAG_INDICATION = 0x04
+
+QMI_ERR_INVALID_CLIENT_ID = 0x0004
+QMI_ERR_NOT_SUPPORTED = 0x005e
+
+# service, major, minor reported by CTL get version info by default
+DEFAULT_VERSIONS = [
+    (0x00, 1, 5),   # ctl
+    (0x01, 1, 67),  # wds
+    (0x02, 1, 14),  # dms
+    (0x03, 1, 25),  # nas
+    (0x05, 1, 10),  # wms
+    (0x0b, 1, 58),  # uim
+    (0x1a, 1, 18),  # wda
+]
+
+
+def tlv_bytes(tlvs):
+    out = b""
+    for t, value in tlvs:
+        data = bytes.fromhex(value) if isinstance(value, str) else bytes(value)
+        out += struct.pack("<BH", int(t), len(data)) + data
+    return out
+
+
+def result_tlv(result, error):
+    return struct.pack("<BHHH", 0x02, 4, result, error)
+
+
+def parse_tlvs(buf):
+    tlvs = []
+    off = 0
+    while off + 3 <= len(buf):
+        t, length = struct.unpack_from("<BH", buf, off)
+        off += 3
+        tlvs.append([t, buf[off:off + length].hex()])
+        off += length
+    return tlvs
+
+
+def to_int(v):
+    if isinstance(v, str):
+        return int(v, 0)
+    return int(v)
+
+
+class Fixtures:
+    """Replies keyed by (service, message). A list of replies for the same key
+    is consumed in order; the last one stays."""
+
+    def __init__(self):
+        self.replies = {}
+        self.versions = list(DEFAULT_VERSIONS)
+
+    def add(self, entry):
+        key = (to_int(entry["service"]), to_int(entry["message"]))
+        reply = {
+            "result": to_int(entry.get("result", 0)),
+            "error": to_int(entry.get("error", 0)),
+            "tlvs": [[to_int(t), v] for t, v in entry.get("tlvs", [])],
+            "match": entry.get("match"),
+        }
+        if entry.get("replace", False):
+            self.replies[key] = [reply]
+        else:
+            self.replies.setdefault(key, []).append(reply)
+
+    def load(self, path):
+        with open(path) as f:
+            data = json.load(f)
+        if "versions" in data:
+            self.versions = [tuple(to_int(x) for x in v) for v in data["versions"]]
+        for entry in data.get("replies", []):
+            self.add(entry)
+
+    def lookup(self, service, message, req_tlvs):
+        replies = self.replies.get((service, message))
+        if not replies:
+            return None
+        candidates = [r for r in replies if self._matches(r, req_tlvs)]
+        if not candidates:
+            return None
+        reply = candidates[0]
+        # consume sequenced replies, keep the last
+        if len(replies) > 1 and reply is not replies[-1]:
+            replies.remove(reply)
+        return reply
+
+    @staticmethod
+    def _matches(reply, req_tlvs):
+        match = reply.get("match")
+        if not match:
+            return True
+        have = {t: v for t, v in req_tlvs}
+        for t, v in match.items():
+            if have.get(to_int(t)) != v.lower():
+                return False
+        return True
+
+
+class FakeDevice:
+    def __init__(self, path, fixtures, logfile=None, verbose=False):
+        self.path = path
+        self.fixtures = fixtures
+        self.verbose = verbose
+        self.master = None
+        self.slave = None
+        self.rxbuf = b""
+        self.log = []
+        self.logfile = open(logfile, "a") if logfile else None
+        self.muted = False
+        self.drops = {}
+        self.delay = 0.0
+        self.pending = []  # (due, bytes)
+        self.cids = {}
+        self.next_cid = {}
+        self.appear()
+
+    # --- device node -----------------------------------------------------
+    def appear(self):
+        if self.master is not None:
+            return
+        self.master, self.slave = pty.openpty()
+        tty.setraw(self.slave, termios.TCSANOW)
+        tty.setraw(self.master, termios.TCSANOW)
+        os.set_blocking(self.master, False)
+        slave_name = os.ttyname(self.slave)
+        tmp = self.path + ".tmp"
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        os.symlink(slave_name, tmp)
+        os.replace(tmp, self.path)
+        self.rxbuf = b""
+        self.pending = []
+        self.cids = {}
+        self.debug("appeared at %s -> %s" % (self.path, slave_name))
+
+    def vanish(self):
+        if self.master is None:
+            return
+        try:
+            os.unlink(self.path)
+        except FileNotFoundError:
+            pass
+        # Closing the master makes reads on the slave return EIO/EOF, like a
+        # cdc-wdm node whose USB device went away.
+        os.close(self.master)
+        os.close(self.slave)
+        self.master = None
+        self.slave = None
+        self.pending = []
+        self.debug("vanished")
+
+    def debug(self, msg):
+        if self.verbose:
+            sys.stderr.write("fakeqmi: %s\n" % msg)
+            sys.stderr.flush()
+
+    # --- framing ---------------------------------------------------------
+    def on_readable(self):
+        try:
+            data = os.read(self.master, 65536)
+        except (BlockingIOError, InterruptedError):
+            return
+        except OSError:
+            return
+        if not data:
+            return
+        self.rxbuf += data
+        while len(self.rxbuf) >= 3:
+            if self.rxbuf[0] != 0x01:
+                # resync on garbage
+                self.rxbuf = self.rxbuf[1:]
+                continue
+            length = struct.unpack_from("<H", self.rxbuf, 1)[0]
+            total = length + 1
+            if len(self.rxbuf) < total:
+                break
+            frame = self.rxbuf[:total]
+            self.rxbuf = self.rxbuf[total:]
+            self.handle_frame(frame)
+
+    def send(self, frame):
+        if self.master is None:
+            return
+        due = time.monotonic() + self.delay
+        self.pending.append((due, frame))
+
+    def flush_due(self):
+        if self.master is None:
+            return
+        now = time.monotonic()
+        keep = []
+        for due, frame in self.pending:
+            if due <= now:
+                try:
+                    os.write(self.master, frame)
+                except OSError:
+                    pass
+            else:
+                keep.append((due, frame))
+        self.pending = keep
+
+    def next_timeout(self):
+        if not self.pending:
+            return None
+        return max(0.0, min(d for d, _ in self.pending) - time.monotonic())
+
+    @staticmethod
+    def build(service, client, sdu_flags, tid, message, payload, ctl):
+        if ctl:
+            sdu = struct.pack("<BBHH", sdu_flags, tid & 0xff, message, len(payload)) + payload
+        else:
+            sdu = struct.pack("<BHHH", sdu_flags, tid & 0xffff, message, len(payload)) + payload
+        qmux_len = 5 + len(sdu)
+        return struct.pack("<BHBBB", 0x01, qmux_len, 0x80, service, client) + sdu
+
+    # --- request handling ------------------------------------------------
+    def handle_frame(self, frame):
+        _, _, _, service, client = struct.unpack_from("<BHBBB", frame, 0)
+        ctl = service == SVC_CTL
+        if ctl:
+            _, tid, message, tlv_len = struct.unpack_from("<BBHH", frame, 6)
+            tlvs = parse_tlvs(frame[12:12 + tlv_len])
+        else:
+            _, tid, message, tlv_len = struct.unpack_from("<BHHH", frame, 6)
+            tlvs = parse_tlvs(frame[13:13 + tlv_len])
+
+        entry = {"t": round(time.monotonic(), 3), "service": service, "client": client,
+                 "tid": tid, "message": message, "tlvs": tlvs}
+        self.log.append(entry)
+        if self.logfile:
+            self.logfile.write(json.dumps(entry) + "\n")
+            self.logfile.flush()
+        self.debug("rx svc %d cid %d tid %d msg 0x%04x" % (service, client, tid, message))
+
+        if self.muted:
+            return
+        key = (service, message)
+        if self.drops.get(key, 0) > 0:
+            self.drops[key] -= 1
+            return
+
+        if ctl:
+            self.handle_ctl(client, tid, message, tlvs)
+        else:
+            self.handle_service(service, client, tid, message, tlvs)
+
+    def reply(self, service, client, tid, message, result, error, tlvs, ctl=False):
+        payload = result_tlv(result, error) + tlv_bytes(tlvs)
+        flags = CTL_FLAG_RESPONSE if ctl else SVC_FLAG_RESPONSE
+        self.send(self.build(service, client, flags, tid, message, payload, ctl))
+
+    def handle_ctl(self, client, tid, message, tlvs):
+        req = {t: bytes.fromhex(v) for t, v in tlvs}
+        if message == CTL_SYNC:
+            self.cids = {}
+            self.reply(0, client, tid, message, 0, 0, [], ctl=True)
+        elif message == CTL_GET_VERSION_INFO:
+            body = struct.pack("<B", len(self.fixtures.versions))
+            for svc, major, minor in self.fixtures.versions:
+                body += struct.pack("<BHH", svc, major, minor)
+            self.reply(0, client, tid, message, 0, 0, [[0x01, body.hex()]], ctl=True)
+        elif message == CTL_ALLOCATE_CID:
+            svc = req.get(0x01, b"\x00")[0]
+            cid = self.next_cid.get(svc, 1)
+            self.next_cid[svc] = cid % 254 + 1
+            self.cids.setdefault(svc, []).append(cid)
+            self.reply(0, client, tid, message, 0, 0, [[0x01, bytes([svc, cid]).hex()]], ctl=True)
+        elif message == CTL_RELEASE_CID:
+            data = req.get(0x01, b"\x00\x00")
+            svc, cid = data[0], data[1]
+            if cid in self.cids.get(svc, []):
+                self.cids[svc].remove(cid)
+                self.reply(0, client, tid, message, 0, 0, [[0x01, data.hex()]], ctl=True)
+            else:
+                self.reply(0, client, tid, message, 1, QMI_ERR_INVALID_CLIENT_ID,
+                           [[0x01, data.hex()]], ctl=True)
+        elif message == CTL_SET_DATA_FORMAT:
+            self.reply(0, client, tid, message, 0, 0, [], ctl=True)
+        else:
+            fixture = self.fixtures.lookup(0, message, tlvs)
+            if fixture:
+                self.reply(0, client, tid, message, fixture["result"], fixture["error"],
+                           fixture["tlvs"], ctl=True)
+            else:
+                self.reply(0, client, tid, message, 1, QMI_ERR_NOT_SUPPORTED, [], ctl=True)
+
+    def handle_service(self, service, client, tid, message, tlvs):
+        if client not in self.cids.get(service, []):
+            self.reply(service, client, tid, message, 1, QMI_ERR_INVALID_CLIENT_ID, [])
+            return
+        fixture = self.fixtures.lookup(service, message, tlvs)
+        if fixture is None:
+            self.reply(service, client, tid, message, 1, QMI_ERR_NOT_SUPPORTED, [])
+            return
+        self.reply(service, client, tid, message, fixture["result"], fixture["error"],
+                   fixture["tlvs"])
+
+    def indicate(self, service, message, tlvs, client=0xff):
+        payload = tlv_bytes(tlvs)
+        ctl = service == SVC_CTL
+        flags = CTL_FLAG_INDICATION if ctl else SVC_FLAG_INDICATION
+        self.send(self.build(service, client, flags, 0, message, payload, ctl))
+
+    # --- control socket --------------------------------------------------
+    def control(self, req):
+        cmd = req.get("cmd")
+        if cmd == "log":
+            return {"log": self.log}
+        if cmd == "clear_log":
+            self.log = []
+        elif cmd == "mute":
+            self.muted = bool(req.get("on", True))
+        elif cmd == "drop":
+            key = (to_int(req["service"]), to_int(req["message"]))
+            self.drops[key] = self.drops.get(key, 0) + to_int(req.get("count", 1))
+        elif cmd == "delay":
+            self.delay = to_int(req.get("ms", 0)) / 1000.0
+        elif cmd == "respond":
+            entry = dict(req)
+            entry.pop("cmd")
+            self.fixtures.add(entry)
+        elif cmd == "indicate":
+            self.indicate(to_int(req["service"]), to_int(req["message"]),
+                          [[to_int(t), v] for t, v in req.get("tlvs", [])],
+                          to_int(req.get("client", 0xff)))
+        elif cmd == "vanish":
+            self.vanish()
+        elif cmd == "appear":
+            self.appear()
+        elif cmd == "cids":
+            return {"cids": {str(k): v for k, v in self.cids.items()}}
+        elif cmd == "quit":
+            return {"quit": True}
+        else:
+            return {"error": "unknown command %r" % cmd}
+        return {"ok": True}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--path", required=True, help="path of the fake device node")
+    ap.add_argument("--control", help="unix socket for run-time control")
+    ap.add_argument("--fixtures", action="append", default=[], help="fixture file(s)")
+    ap.add_argument("--log", help="append every request as JSON line to this file")
+    ap.add_argument("--ready", help="create this file once the device exists")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    args = ap.parse_args()
+
+    fixtures = Fixtures()
+    for f in args.fixtures:
+        fixtures.load(f)
+
+    dev = FakeDevice(args.path, fixtures, args.log, args.verbose)
+
+    ctrl = None
+    clients = {}
+    if args.control:
+        try:
+            os.unlink(args.control)
+        except FileNotFoundError:
+            pass
+        ctrl = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        ctrl.bind(args.control)
+        ctrl.listen(4)
+
+    if args.ready:
+        open(args.ready, "w").close()
+
+    running = True
+    while running:
+        rlist = []
+        if dev.master is not None:
+            rlist.append(dev.master)
+        if ctrl:
+            rlist.append(ctrl)
+        rlist.extend(clients.keys())
+        timeout = dev.next_timeout()
+        if timeout is None:
+            timeout = 1.0
+        try:
+            readable, _, _ = select.select(rlist, [], [], timeout)
+        except InterruptedError:
+            continue
+        for r in readable:
+            if r is dev.master:
+                dev.on_readable()
+            elif r is ctrl:
+                conn, _ = ctrl.accept()
+                clients[conn] = b""
+            else:
+                try:
+                    data = r.recv(65536)
+                except OSError:
+                    data = b""
+                if not data:
+                    clients.pop(r, None)
+                    r.close()
+                    continue
+                clients[r] += data
+                while b"\n" in clients[r]:
+                    line, clients[r] = clients[r].split(b"\n", 1)
+                    if not line.strip():
+                        continue
+                    try:
+                        resp = dev.control(json.loads(line))
+                    except Exception as e:  # report, keep serving
+                        resp = {"error": str(e)}
+                    r.sendall((json.dumps(resp) + "\n").encode())
+                    if resp.get("quit"):
+                        running = False
+        dev.flush_due()
+
+    dev.vanish()
+
+
+if __name__ == "__main__":
+    main()
