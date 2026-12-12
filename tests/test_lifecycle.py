@@ -95,36 +95,52 @@ class Lifecycle(EnvTestCase):
         rc, _ = self.env.ubus("uqmid.modem.modem0", "opmode")
         self.assertEqual(rc, 0)
 
-    def bind(self, sysfs, driver):
-        """Point the fake node's sysfs driver link at driver."""
-        node = os.path.join(sysfs, "class/usbmisc/cdc-wdm0/device")
+    def bind(self, sysfs, driver, name):
+        """Point the sysfs driver link of the node called name at driver."""
+        node = os.path.join(sysfs, "class/usbmisc", name, "device")
         os.makedirs(node, exist_ok=True)
         link = os.path.join(node, "driver")
         if os.path.lexists(link):
             os.unlink(link)
         os.symlink("../../../../bus/usb/drivers/" + driver, link)
 
+    @staticmethod
+    def node_name(dev):
+        # uqmid looks the node up in sysfs by the name its path resolves
+        # to; the fake node is a link to a pty, so that is the pty's number
+        return os.path.basename(os.path.realpath(dev.path))
+
     def test_device_back_as_another_driver_stays_gone(self):
         # the modem moved to MBIM: /dev/cdc-wdm0 is back, but bound to
         # cdc_mbim; QMI sent there would starve umbim (DW5821E, 2026-12-12)
         sysfs = os.path.join(self.env.workdir, "sys")
-        self.bind(sysfs, "qmi_wwan")
         os.environ["UQMID_SYSFS"] = sysfs
         self.addCleanup(os.environ.pop, "UQMID_SYSFS", None)
-        dev = self.start()
+        dev = self.env.fake_device()
+        self.bind(sysfs, "qmi_wwan", self.node_name(dev))
+        self.env.start_uqmid()
+        self.add_modem(dev)
+        self.wait_state("POWEROFF")
         dev.cmd(cmd="vanish")
         self.wait_state("GONE", timeout=5)
 
-        self.bind(sysfs, "cdc_mbim")
+        # the node comes back as a new pty whose number is only known once
+        # it is there, and uqmid looks at once: every pty number it can get
+        # (the lowest free one) is bound to cdc_mbim before it appears
+        for n in range(len(os.listdir("/dev/pts")) + 64):
+            self.bind(sysfs, "cdc_mbim", str(n))
         dev.cmd(cmd="clear_log")
         dev.cmd(cmd="appear")
+        name = self.node_name(dev)
+        self.assertTrue(os.path.lexists(os.path.join(sysfs, "class/usbmisc", name)),
+                        "the new node %s was bound before it appeared" % name)
         time.sleep(3)
         self.assertEqual(self.state(), "GONE")
         self.assertFalse(dev.requests(CTL, CTL_SYNC), "no QMI to a node of another driver")
         self.assertIn("not qmi_wwan", self.env.uqmid_output())
 
         # back in QMI mode: reopened as before
-        self.bind(sysfs, "qmi_wwan")
+        self.bind(sysfs, "qmi_wwan", name)
         self.wait_state("POWEROFF", timeout=10)
         self.assertTrue(dev.requests(CTL, CTL_SYNC))
 
