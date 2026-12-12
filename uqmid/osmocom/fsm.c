@@ -672,10 +672,10 @@ static int state_chg(struct osmo_fsm_inst *fi, uint32_t new_state,
 		} else
 			snprintf(trailer, sizeof(trailer), "(no timeout)");
 
-		LOGPFSMSRC(fi, file, line, "State change to %s %s\n",
+		LOGPFSMLSRC(fi, OSMO_MAX(fi->log_level, LOGL_INFO), file, line, "State change to %s %s\n",
 			   osmo_fsm_state_name(fsm, new_state), trailer);
 	} else {
-		LOGPFSMSRC(fi, file, line, "state_chg to %s\n",
+		LOGPFSMLSRC(fi, OSMO_MAX(fi->log_level, LOGL_INFO), file, line, "state_chg to %s\n",
 			   osmo_fsm_state_name(fsm, new_state));
 	}
 

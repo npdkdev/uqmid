@@ -15,3 +15,7 @@ qmi-service-loc.json: libqmi data/qmi-service-loc.json at commit
   enum entries, the Fix Recurrence Type TLV, Register Events (0x0021),
   Start (0x0022), Stop (0x0023) and the NMEA indication (0x0026).
 qmi-service-sar.json: libqmi data/qmi-service-sar.json, commit 1cad48593c8335b9b18992f97bf5320b110a112a, whole file (RF Set State, RF Get State)
+qmi-service-nas.json, "Get Network Time" (0x007D): libqmi
+  data/qmi-service-nas.json at commit
+  1cad48593c8335b9b18992f97bf5320b110a112a, the whole message as libqmi
+  has it (TLVs 0x10 3GPP2 Time and 0x11 3GPP Time).

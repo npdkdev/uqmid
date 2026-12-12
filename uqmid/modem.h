@@ -163,6 +163,16 @@ struct modem {
 	unsigned int starts_pending;
 	/* stop network answers down waits for */
 	unsigned int stops_pending;
+	/* get current settings answers the session check waits for */
+	unsigned int settings_pending;
+	/* the first settings of the session arrived: status reports it */
+	bool session_ready;
+	/* the session check found other settings than before */
+	bool settings_changed;
+	/* a session check is due soon (after an indication) */
+	bool check_soon;
+	/* counts the sessions and their address changes, see status */
+	uint32_t session;
 
 	/* the protocol handler asked for a data session (up), see docs/ubus-api.md */
 	bool want_up;

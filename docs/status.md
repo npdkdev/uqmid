@@ -141,7 +141,7 @@ Lifecycle hardening from section 6 of the plan, with tests in
 | sim_fsm: commented-out DMS code | removed |
 | modem.c: closing callback | kept where it is, comment says why |
 | ubus.c: restart, opmode string, sim enums, object names | closed with comments; strings come with the parity methods |
-| logging.h | stderr, passed to syslog by procd |
+| logging.h | levels: info and debug on stdout, notice and up on stderr; debug only with `-d` (see "Fixes of the first hardware test") |
 | uqmid.proto.sh (4 TODOs) | closed: the handler was rewritten in `phase3-proto`; no TODO left in either proto script |
 
 ## Phase 2: done (merged on 2026-12-11), split for parallel work
@@ -402,6 +402,75 @@ commands were missing.
 
 Still open: the hardware tests (`docs/hardware-test.md`), which need a
 modem.
+
+
+## Fixes of the first hardware test (2026-12-12, `hwtest-fixes`)
+
+The owner's test on the router (ImmortalWrt 25.12.2, DW5821E) found:
+
+- **Old address after a mode change**: after `uqmi --set-network-modes
+  lte` the modem set up its session again with a new address
+  (10.103.148.106 to 10.93.13.229); uqmid's `status` and netifd kept the
+  old one and no data went through. uqmid read the current settings only
+  once per session. Now, while `live`, it reads them again 3 seconds after
+  a NAS serving system indication or a WDS packet service "connected"
+  indication, and every 30 seconds; other settings count as a new session
+  (`session` in `status`, `session` event, a NOTICE log line). The
+  protocol handler starts `uqmid-watch.sh` with `proto_run_command`; it
+  ends when uqmid's session number differs from the one handed to netifd,
+  netifd restarts the interface, the teardown keeps the session and the
+  setup hands on the new addresses. This also covers reconnects that uqmid
+  does by itself, which never reached netifd before.
+- **`ifup wwan` on a live interface, `wwan_4` without address**: `down`
+  answered at once while the stop was still pending, `status` said `live`
+  with the old session, and the setup that netifd runs right after the
+  teardown took it; `status` had no addresses by the time it read them, so
+  no `wwan_4` was added. Now `down` goes to the new state `stop_iface`
+  until the modem answered the stop (at most 10 seconds), `connected` is
+  true only once the addresses of every family are read, and the handler
+  waits for `live` and `connected`.
+- **Every QMI message in the log**: "Transmit message", "Process message"
+  and the FSM "Received Event" lines are debug level and left out unless
+  uqmid runs with `-d` (`uci set uqmid.main.debug=1` for the init script).
+  State changes are logged at info level, errors as before. Info and debug
+  go to stdout, notice and up to stderr, so procd logs them as
+  `daemon.info` and `daemon.err`.
+- **`nas_get_network_time`** (NAS "Get Network Time" 0x007D, imported from
+  libqmi) and uqmi `--get-network-time`, for OneManager's clock.
+- **`notify_proto ... (Permission denied)` on teardown**: netifd refuses
+  every protocol update while an interface is in teardown
+  (`proto_ext_update_link` returns `UBUS_STATUS_PERMISSION_DENIED` in
+  `S_TEARDOWN`), and upstream `qmi.sh` sends the same empty update. Left
+  as `qmi.sh` has it; documented in docs/proto.md. The `wwan_4` line comes
+  from netifd's DHCP protocol, not from this handler.
+- **`plmn_description` of `nas_get_serving_system`** prints the modem's
+  bytes as upstream uqmi does; left for parity (the golden tests compare
+  with upstream). `nas_get_operator_name` gives the decoded names.
+
+Tests (fake device): `test_session.SessionChange` (address change after
+each indication and without one, same settings, a refused and an
+unanswered check), `test_session.DownThenUp`, `test_session.Logging` and
+`DebugLogging`, `test_proto.NewSession` (ifup on a live interface, static
+and DHCP; the watch; the teardown that keeps the session; a stale flag),
+and the network time tests in `test_methods_nas.py`. Every new uqmid and
+handler test fails with the code of master `7a15239` (16 of 16 bug tests,
+and the default logging test).
+
+### Results of `hwtest-fixes`
+
+| check | result |
+|---|---|
+| tests | 791 run, 791 pass with `UQMID_REQUIRE_ALL=1` (762 s) |
+| stripped uqmid, native | 265480 bytes (master 261384; budget 307200) |
+| stripped uqmi, native | 35024 bytes (as master) |
+| uqmid memory, idle | 264 KB without libc (master in the same container 256 KB; budget 300 KB) |
+| uqmid memory, live | 268 KB, also with indications subscribed |
+| ImmortalWrt 25.12.2 `rockchip/armv8` | `uqmid-2026.12.12-r1.apk` 103493 bytes, `uqmi-2026.12.12-r1.apk` 9362 bytes |
+| `check-package-size.sh`, uqmid | `/usr/sbin/uqmid` 238045 bytes, 235493 loaded (budget 307200): pass |
+| `check-package-size.sh`, uqmi | `/sbin/uqmi` 28635 bytes, 24915 loaded |
+
+The 8 KB more memory is not the line buffer of stdout (the same with it
+off); the larger binary moves the data over one more page.
 
 ## What phases 3 to 6 needed
 

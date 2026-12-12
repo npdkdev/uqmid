@@ -21,7 +21,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=uqmid
-PKG_VERSION:=2026.12.11
+PKG_VERSION:=2026.12.12
 PKG_RELEASE:=1
 
 PKG_LICENSE:=GPL-2.0-or-later
@@ -85,6 +85,8 @@ define Package/uqmid/install
 	$(INSTALL_DIR) $(1)/lib/netifd/proto
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/uqmid/uqmid.proto.sh \
 		$(1)/lib/netifd/proto/uqmid.sh
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/uqmid/uqmid.watch.sh \
+		$(1)/lib/netifd/uqmid-watch.sh
 	$(INSTALL_DIR) $(1)/etc/hotplug.d/usbmisc
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/uqmid/uqmid.hotplug.sh \
 		$(1)/etc/hotplug.d/usbmisc/01-uqmid

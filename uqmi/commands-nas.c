@@ -1342,6 +1342,62 @@ cmd_nas_get_home_network_prepare(struct qmi_dev *qmi, struct qmi_request *req, s
 	return QMI_CMD_REQUEST;
 }
 
+static void
+nas_add_network_time(const char *name, uint16_t year, uint8_t month, uint8_t day, uint8_t hour,
+		     uint8_t minute, uint8_t second, uint8_t day_of_week, int8_t timezone_offset,
+		     uint8_t dst, int8_t radio_interface)
+{
+	/* QmiNasDayOfWeek: Monday is 0 */
+	static const char *days[] = {
+		"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+	};
+	char buf[16];
+	void *t;
+
+	t = blobmsg_open_table(&status, name);
+	snprintf(buf, sizeof(buf), "%04u-%02u-%02u", year, month, day);
+	blobmsg_add_string(&status, "date", buf);
+	snprintf(buf, sizeof(buf), "%02u:%02u:%02u", hour, minute, second);
+	blobmsg_add_string(&status, "time", buf);
+	blobmsg_add_string(&status, "day_of_week", day_of_week < ARRAY_SIZE(days) ? days[day_of_week] : "unknown");
+	/* in quarters of an hour, from UTC */
+	blobmsg_add_u32(&status, "timezone_offset", timezone_offset * 15);
+	blobmsg_add_u32(&status, "daylight_saving", dst);
+	blobmsg_add_string(&status, "radio_interface", print_radio_interface(radio_interface));
+	blobmsg_close_table(&status, t);
+}
+
+/* NITZ: the time that the network sent, in UTC, as qmicli --nas-get-network-time */
+static void
+cmd_nas_get_network_time_cb(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg)
+{
+	struct qmi_nas_get_network_time_response res;
+	void *c;
+
+	qmi_parse_nas_get_network_time_response(msg, &res);
+
+	c = blobmsg_open_table(&status, NULL);
+#define ADD_TIME(name, f) \
+	nas_add_network_time(name, res.data.f.universal_time.year, res.data.f.universal_time.month, \
+			     res.data.f.universal_time.day, res.data.f.universal_time.hour, \
+			     res.data.f.universal_time.minute, res.data.f.universal_time.second, \
+			     res.data.f.universal_time.day_of_week, res.data.f.timezone_offset, \
+			     res.data.f.daylight_savings_adjustment, res.data.f.radio_interface)
+	if (res.set._3gpp_time)
+		ADD_TIME("3gpp", _3gpp_time);
+	if (res.set._3gpp2_time)
+		ADD_TIME("3gpp2", _3gpp2_time);
+#undef ADD_TIME
+	blobmsg_close_table(&status, c);
+}
+
+static enum qmi_cmd_result
+cmd_nas_get_network_time_prepare(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg, char *arg)
+{
+	qmi_set_nas_get_network_time_request(msg);
+	return QMI_CMD_REQUEST;
+}
+
 /* one UTF-8 character (BMP) */
 static char *
 nas_put_utf8(char *d, unsigned int c)

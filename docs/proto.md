@@ -9,6 +9,7 @@ handlers do that, with the same code:
 | `uqmid/qmi.proto.sh` | `/lib/netifd/proto/qmi.sh` | `uqmi` (replaces upstream's) | `qmi` |
 | `uqmid/uqmid.hotplug.sh` | `/etc/hotplug.d/usbmisc/01-uqmid` | `uqmid` | both |
 | `uqmid/uqmid.init.sh` | `/etc/init.d/uqmid` | `uqmid` | - |
+| `uqmid/uqmid.watch.sh` | `/lib/netifd/uqmid-watch.sh` | `uqmid` | both |
 
 `qmi.sh` sources `uqmid.sh` from the same directory (with `INCLUDE_ONLY`,
 so `uqmid.sh` does not register its own protocol) and registers `qmi` with
@@ -65,7 +66,8 @@ in an APN or password reach uqmid as they are.
    If there is none, add one named after the interface; a modem of that
    name on another device is removed first.
 4. `configure` with every option, then `up`.
-5. Read `status` every second until the modem is `live`. Gives up at once
+5. Read `status` every second until the modem is `live` and `connected`
+   (uqmid has read the session's addresses). Gives up at once
    when the modem is `failed` or `gone` or the SIM needs a PIN or PUK it
    cannot get (below), else after `2 * timeout + 20` seconds (no limit with
    `timeout` 0). On giving up it calls `down`, so uqmid stops trying, and
@@ -73,9 +75,45 @@ in an APN or password reach uqmid as they are.
 6. Hand the interface to netifd: the interface name from `status` (from
    sysfs in the tests), `data` `{"modem": "<uqmid name>"}`, then IPv6 and
    IPv4 as `qmi.sh` does, from `status` instead of `--get-current-settings`.
+7. Start the watch (below) with `proto_run_command`, with the `session`
+   number of `status` whose addresses netifd got.
 
 Teardown calls `down` on the modem and leaves it in uqmid, so other users
-(OneManager, `uqmi`) keep it.
+(OneManager, `uqmi`) keep it. It also sends the empty update that `qmi.sh`
+sends (`proto_init_update "*" 0`); netifd refuses every update during a
+teardown and logs `notify_proto ... (Permission denied)` for it, with
+`qmi.sh` as with this handler. The link goes down all the same.
+
+An `ifup` on an interface that is up runs the teardown and the setup right
+after it. uqmid's `status` says `stop_iface`, not `live`, until the modem
+answered the stop, and `connected` only once the new session's addresses
+are read, so the setup waits for the new session and hands its addresses
+on (on the router of the 2026-12-12 test, the setup took the old session
+while it was being stopped and `wwan_4` got no address).
+
+## The watch
+
+`uqmid-watch.sh <interface> <modem> <session>` runs as the interface's
+protocol task (netifd stops it with the interface). Every 5 seconds it
+reads `status`; when the modem is `live` and `connected` with another
+`session` than the one handed to netifd, it writes the new number to
+`/var/run/uqmid/<interface>.restart` and exits. netifd takes an interface
+down whose protocol task ended and brings it up again; the teardown then
+sees the flag for the current session and keeps the session (no `down`),
+and the setup hands its addresses on. The `<interface>_4` and `_6` DHCP
+interfaces are added again, so DHCP asks for a lease on the new session.
+
+A new session is one that uqmid started again by itself (after the
+network dropped it, `autoconnect`) or one that the modem set up again with
+other settings (uqmid checks them, see `status` in docs/ubus-api.md). On
+the router of the 2026-12-12 test, a mode change (`uqmi
+--set-network-modes lte`) left the interface with the old address and no
+data for minutes; with the watch it is restarted within about 10 seconds
+of uqmid seeing the change (the check comes 3 seconds after the
+indication, or within 30 seconds without one, and the watch looks every 5
+seconds). A session that is down, or a modem that `failed` or is `gone`,
+does not end the watch: uqmid starts the session again, or the interface
+stays as it is.
 
 ## Errors
 
@@ -115,10 +153,9 @@ failure calls `up` again, which starts the modem over.
 - `mtu` is set by uqmid, not with `ip link`.
 - No `cid_4`, `pdh_4`, `cid_6`, `pdh_6` in the interface data: the session
   belongs to uqmid.
-- After a reconnect with new addresses (uqmid's autoconnect), static
-  addresses on the netifd interface are not updated, as with `qmi.sh` and
-  the modem's autoconnect. With the default `dhcp`, IPv4 follows by DHCP.
-  `ifup` takes the new ones.
+- After a reconnect or a session change with new addresses the interface
+  is restarted with the new ones (the watch). `qmi.sh` left static
+  addresses as they were.
 - When uqmid restarts (procd respawns it), its modems are gone and the
   interfaces have to be brought up again (`ifup`).
 
@@ -129,4 +166,6 @@ and the fake device, with `tests/netifd/` in place of netifd:
 `netifd-proto.sh` records what the handler hands to netifd, `ubus` records
 every call and passes the uqmid ones to the test's ubusd, and `uqmi` fails
 the test if it is ever run. `UQMID_SYSFS` points the interface lookup at a
-directory of the test; nothing else sets it.
+directory of the test; nothing else sets it. `UQMID_WATCH` and
+`UQMID_RUNDIR` point at the watch script and the flag directory of the
+test, and `UQMID_WATCH_INTERVAL` makes the watch look more often.

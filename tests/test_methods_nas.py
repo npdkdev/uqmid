@@ -30,6 +30,7 @@ GET_RF_BAND_INFO = 0x31
 SET_SYSTEM_SELECTION = 0x33
 GET_SYSTEM_SELECTION = 0x34
 GET_OPERATOR_NAME = 0x39
+GET_NETWORK_TIME = 0x7D
 
 ERR_NOT_SUPPORTED = 94
 
@@ -265,6 +266,49 @@ class Nas(EnvTestCase):
         # 3GPP2 TLVs only: nothing uqmid prints
         self.respond(GET_HOME_NETWORK, [[0x10, h("<HH", 1, 2)]])
         self.method("nas_get_home_network", None, {})
+
+    # --- network time (NITZ) -------------------------------------------
+
+    @staticmethod
+    def network_time(year, month, day, hour, minute, second, dow, tz, dst, radio):
+        return h("<HBBBBBBbBb", year, month, day, hour, minute, second, dow, tz, dst, radio)
+
+    def test_get_network_time(self):
+        # Saturday 2026-12-12 05:28:18 UTC, UTC+7 (28 quarters), LTE; the
+        # 3GPP2 time of a modem that has both
+        self.respond(GET_NETWORK_TIME, [
+            [0x11, self.network_time(2026, 12, 12, 5, 28, 18, 5, 28, 0, RADIO_LTE)],
+            [0x10, self.network_time(2026, 12, 12, 5, 28, 17, 5, -20, 1, 2)]])
+        expect = [("3gpp", [("date", "2026-12-12"), ("time", "05:28:18"),
+                            ("day_of_week", "saturday"), ("timezone_offset", 420),
+                            ("daylight_saving", 0), ("radio_interface", "lte")]),
+                  ("3gpp2", [("date", "2026-12-12"), ("time", "05:28:17"),
+                             ("day_of_week", "saturday"), ("timezone_offset", -300),
+                             ("daylight_saving", 1), ("radio_interface", "cdma-1x_evdo")])]
+        self.method("nas_get_network_time", None, expect)
+        self.assertEqual(self.sent(), [(GET_NETWORK_TIME, [])])
+        ok, out = self.uqmi("--get-network-time")
+        self.assertEqual((ok, out), (True, [(None, expect)]))
+
+    def test_get_network_time_variants(self):
+        # 3GPP only, Sunday is 6, an unknown day and radio
+        self.respond(GET_NETWORK_TIME, [
+            [0x11, self.network_time(2027, 1, 3, 23, 59, 59, 6, 0, 0, RADIO_5GNR)]])
+        self.method("nas_get_network_time", None, [("3gpp", [
+            ("date", "2027-01-03"), ("time", "23:59:59"), ("day_of_week", "sunday"),
+            ("timezone_offset", 0), ("daylight_saving", 0), ("radio_interface", "5gnr")])])
+        self.respond(GET_NETWORK_TIME, [
+            [0x11, self.network_time(2027, 1, 3, 0, 0, 0, 9, 4, 2, 77)]])
+        reply = self.method("nas_get_network_time")
+        self.assertEqual(reply["3gpp"]["day_of_week"], "unknown")
+        self.assertEqual(reply["3gpp"]["radio_interface"], "unknown")
+        # no time yet (no NITZ from the network)
+        self.respond(GET_NETWORK_TIME, [])
+        self.method("nas_get_network_time", None, {})
+
+    def test_get_network_time_error(self):
+        self.respond(GET_NETWORK_TIME, [], result=1, error=ERR_NOT_SUPPORTED)
+        self.method("nas_get_network_time", None, {"error": "Not supported"}, rc=9)
 
     def test_get_home_network_error(self):
         self.respond(GET_HOME_NETWORK, [], result=1, error=ERR_NOT_SUPPORTED)

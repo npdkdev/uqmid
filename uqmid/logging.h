@@ -4,14 +4,28 @@
 
 #include "osmocom/logging.h"
 
-/* uqmid logs to stderr; procd passes it on to the system log */
-#define modem_log(modem, level, fmt, args...) fprintf(stderr, "%s:%d " fmt "\n", modem->name, level, ## args)
+/* uqmid logs to stdout (info and debug) and stderr (notice and up); procd
+ * passes both on to the system log. Debug is left out unless uqmid runs
+ * with -d (osmocom/logging.c). */
+#define modem_log(modem, level, fmt, args...) \
+	do { \
+		if ((level) >= uqmid_log_level) \
+			uqmid_log(level, "%s:%d " fmt "\n", (modem)->name, level, ## args); \
+	} while (0)
 #define service_log(service, level, fmt, args...) \
-	fprintf(stderr, "%s:svc/%d:%d " fmt "\n", service->qmi->modem->name, service->service, level, ## args);
+	do { \
+		if ((level) >= uqmid_log_level) \
+			uqmid_log(level, "%s:svc/%d:%d " fmt "\n", (service)->qmi->modem->name, \
+				  (service)->service, level, ## args); \
+	} while (0)
 
-
-#define LOG_ERROR(fmt, args...) fprintf(stderr, fmt, ## args)
-#define LOG_INFO(fmt, args...) LOG_ERROR(fmt, ## args)
-#define LOG_DEBUG(fmt, args...) LOG_ERROR(fmt, ## args)
+#define uqmid_log_at(level, fmt, args...) \
+	do { \
+		if ((level) >= uqmid_log_level) \
+			uqmid_log(level, fmt, ## args); \
+	} while (0)
+#define LOG_ERROR(fmt, args...) uqmid_log_at(LOGL_ERROR, fmt, ## args)
+#define LOG_INFO(fmt, args...) uqmid_log_at(LOGL_INFO, fmt, ## args)
+#define LOG_DEBUG(fmt, args...) uqmid_log_at(LOGL_DEBUG, fmt, ## args)
 
 #endif /* _UQMID_LOGGING_H__ */
