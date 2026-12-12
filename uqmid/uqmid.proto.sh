@@ -126,6 +126,46 @@ uqmid_pin_retries() {
 		json_get_var pin_retries sim_pin_retries
 }
 
+# uqmid_static_update <interface> <ifname> <name>: one netifd update with
+# the session's addresses of the families the handler sets itself (IPv4
+# with dhcp 0, IPv6 without dhcpv6), as the setup hands them on. It
+# replaces what was handed on before (no keep), so the watch uses it for a
+# new session while the interface stays up. Uses dhcp, dhcpv6,
+# defaultroute, peerdns and zone of the caller.
+uqmid_static_update() {
+	local a4= p4= g4= d4= a6= p6= g6= d6= d
+
+	uqmid_status "$3" || return 1
+	if [ -z "$dhcpv6" ] || [ "$dhcpv6" = 0 ]; then
+		uqmid_family ipv6 && { a6="$addr"; p6="$prefix"; g6="$gateway"; d6="$dns"; }
+	fi
+	if [ "$dhcp" = 0 ]; then
+		uqmid_family ipv4 && { a4="$addr"; p4="$prefix"; g4="$gateway"; d4="$dns"; }
+	fi
+	[ -n "$a4$a6" ] || return 1
+
+	proto_init_update "$2" 1
+	[ -n "$a6" ] && {
+		proto_add_ipv6_address "$a6" "128"
+		proto_add_ipv6_prefix "$a6/$p6"
+		[ -n "$g6" ] && proto_add_ipv6_route "$g6" "128"
+		[ "$defaultroute" = 0 ] || proto_add_ipv6_route "::0" 0 "$g6" "" "" "$a6/$p6"
+	}
+	[ -n "$a4" ] && {
+		proto_add_ipv4_address "$a4" "$p4"
+		[ -n "$g4" ] && proto_add_ipv4_route "$g4" "32"
+		[ "$defaultroute" = 0 ] || proto_add_ipv4_route "0.0.0.0" 0 "$g4"
+	}
+	[ "$peerdns" = 0 ] || for d in $d6 $d4; do
+		proto_add_dns_server "$d"
+	done
+	proto_add_data
+	json_add_string modem "$3"
+	[ -n "$zone" ] && json_add_string zone "$zone"
+	proto_close_data
+	proto_send_update "$1"
+}
+
 # uqmid_fail <interface> <name> <error> [block]: gives up the session
 uqmid_fail() {
 	[ -n "$2" ] && ubus call "uqmid.modem.$2" down > /dev/null 2>&1
@@ -429,8 +469,11 @@ uqmid_setup() {
 		fi
 	}
 
+	# the options let the watch hand a new session on without a restart
 	[ -n "$setup_session" ] && [ -x "$UQMID_WATCH" ] &&
-		proto_run_command "$interface" "$UQMID_WATCH" "$interface" "$name" "$setup_session"
+		proto_run_command "$interface" "$UQMID_WATCH" "$interface" "$name" "$setup_session" \
+			"ifname=$ifname" "dhcp=$dhcp" "dhcpv6=$dhcpv6" \
+			"defaultroute=$defaultroute" "peerdns=$peerdns" "zone=$zone"
 	return 0
 }
 

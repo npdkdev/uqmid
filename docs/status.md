@@ -546,3 +546,31 @@ test" in `docs/hardware-test.md`. Version 2026.12.13.
   `subscribe_indications`; the idle budget with default subscriptions.
 - Phase 6: `uqmid` and client `uqmi` packages that replace upstream uqmi,
   migration note, install check on an OpenWrt rootfs or an opkg/apk dry run.
+
+## The new session in place: `session-in-place`
+
+On the router with release 2026.12.14 the internet came back 12 seconds
+after the radio was on again, though uqmid had the new session after 2:
+the watch looked every 5 seconds and then restarted the interface (netifd
+down and up, a new DHCP client). Now the watch:
+
+- wakes on uqmid's `session` and `state` events (`ubus listen` into a
+  fifo), still reading `status` every 5 seconds without one;
+- hands a new session's addresses on while the interface stays up: one
+  netifd update without `keep` for the families the handler sets itself
+  (`uqmid_static_update` in the handler), and for IPv4 with DHCP a new
+  lease (udhcpc `USR2` then `USR1`; the DW5821E does not answer a renew of
+  the old lease), checked against `status` within 6 seconds;
+- restarts the interface as before when that fails, for DHCPv6, and when
+  the handler passed no options.
+
+The setup passes `ifname`, `dhcp`, `dhcpv6`, `defaultroute`, `peerdns` and
+`zone` to the watch. Router test 2026-12-12 19:31: radio off and on and two
+mode changes, each "addresses updated", `wwan` kept its uptime, IPv4 and
+IPv6 worked after each (`docs/hardware-test.md`).
+
+Tests in `test_proto.NewSession` (update in place, a second change after
+it, waking on the event with a 60 s poll, udhcpc's signals, the netifd
+renew without udhcpc, the restart when DHCP keeps the old address and for
+DHCPv6). They need Linux and were written without a run; the cloud run is
+the first.
