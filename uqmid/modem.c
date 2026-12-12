@@ -151,7 +151,9 @@ uqmid_modem_node_is_qmi(const struct modem *modem, char *driver, size_t len)
 	node = realpath(modem->device, real) ? real : modem->device;
 	name = strrchr(node, '/');
 	name = name ? name + 1 : node;
-	snprintf(path, sizeof(path), "%s/class/usbmisc/%s/device/driver", root, name);
+	if (snprintf(path, sizeof(path), "%s/class/usbmisc/%s/device/driver",
+		     root, name) >= (int)sizeof(path))
+		return true;
 	n = readlink(path, link, sizeof(link) - 1);
 	if (n < 0)
 		return true;
