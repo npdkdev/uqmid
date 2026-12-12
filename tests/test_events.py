@@ -58,6 +58,11 @@ def s8(values):
     return "".join("%02x" % (v & 0xff) for v in values)
 
 
+def s16(values):
+    """int16 values, little endian, as hex"""
+    return "".join((v & 0xFFFF).to_bytes(2, "little").hex() for v in values)
+
+
 class EventsBase(SessionBase):
     def setUp(self):
         super().setUp()
@@ -191,6 +196,26 @@ class Signal(EventsBase):
         self.assertEqual(tlvs_of(self.requests(SVC_NAS, NAS_REGISTER_INDICATIONS)[0])
                          [REG_SERVING_SYSTEM], "01")
         self.assertEqual(self.thresholds_sent(), ["03" + s8([-100, -85, -70])])
+
+    def test_rsrp_and_snr_thresholds(self):
+        self.go_live()
+        self.dev.cmd(cmd="clear_log")
+        self.assertIsNone(self.subscribe({"event": "signal", "rsrp_thresholds": [-90, -110],
+                                          "snr_thresholds": [10, 0]}))
+        self.wait_requests(SVC_NAS, NAS_CONFIG_SIGNAL_INFO, 1)
+        cfg = tlvs_of(self.requests(SVC_NAS, NAS_CONFIG_SIGNAL_INFO)[-1])
+        # RSRP in dBm (TLV 0x16), SNR in 0.1 dB (TLV 0x13), no RSSI TLV
+        self.assertEqual(cfg[0x16], "02" + s16([-110, -90]))
+        self.assertEqual(cfg[0x13], "02" + s16([0, 100]))
+        self.assertNotIn(0x10, cfg)
+        # the same lists in another order undo it
+        self.assertIsNone(self.unsubscribe({"event": "signal", "rsrp_thresholds": [-110, -90],
+                                            "snr_thresholds": [0, 10]}))
+
+    def test_rsrp_threshold_out_of_range(self):
+        self.go_live()
+        self.subscribe({"event": "signal", "rsrp_thresholds": [-30]}, rc=2)
+        self.subscribe({"event": "sim", "rsrp_thresholds": [-90]}, rc=2)
 
     def test_same_fields_as_nas_get_signal_info(self):
         self.dev.cmd(cmd="respond", service=SVC_NAS, message=NAS_GET_SIGNAL_INFO,
