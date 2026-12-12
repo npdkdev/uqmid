@@ -107,6 +107,8 @@ struct modem {
 	char *name;
 	/*! path to the device. /dev/cdc-wdm */
 	char *device;
+	/*! gone, and the node came back bound to another driver (logged once) */
+	bool gone_other_driver;
 	/*! IMEI including LUN check digit */
 	char *imei;
 	/*! 2 digit software version */
@@ -227,6 +229,7 @@ struct modem {
 extern struct list_head uqmid_modems;
 
 int uqmid_modem_add(const char *name, const char *device, bool qmi_over_mbim);
+bool uqmid_modem_node_is_qmi(const struct modem *modem, char *driver, size_t len);
 int uqmid_modem_reachable(struct modem *modem);
 int uqmid_modem_up(struct modem *modem);
 int uqmid_modem_down(struct modem *modem);

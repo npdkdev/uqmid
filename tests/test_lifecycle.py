@@ -9,6 +9,7 @@ recovers once it answers again. Each change sends the state event.
 Tested against the fake device only.
 """
 
+import os
 import threading
 import time
 import unittest
@@ -93,6 +94,39 @@ class Lifecycle(EnvTestCase):
         self.assertEqual(back["reason"], "")
         rc, _ = self.env.ubus("uqmid.modem.modem0", "opmode")
         self.assertEqual(rc, 0)
+
+    def bind(self, sysfs, driver):
+        """Point the fake node's sysfs driver link at driver."""
+        node = os.path.join(sysfs, "class/usbmisc/cdc-wdm0/device")
+        os.makedirs(node, exist_ok=True)
+        link = os.path.join(node, "driver")
+        if os.path.lexists(link):
+            os.unlink(link)
+        os.symlink("../../../../bus/usb/drivers/" + driver, link)
+
+    def test_device_back_as_another_driver_stays_gone(self):
+        # the modem moved to MBIM: /dev/cdc-wdm0 is back, but bound to
+        # cdc_mbim; QMI sent there would starve umbim (DW5821E, 2026-12-12)
+        sysfs = os.path.join(self.env.workdir, "sys")
+        self.bind(sysfs, "qmi_wwan")
+        os.environ["UQMID_SYSFS"] = sysfs
+        self.addCleanup(os.environ.pop, "UQMID_SYSFS", None)
+        dev = self.start()
+        dev.cmd(cmd="vanish")
+        self.wait_state("GONE", timeout=5)
+
+        self.bind(sysfs, "cdc_mbim")
+        dev.cmd(cmd="clear_log")
+        dev.cmd(cmd="appear")
+        time.sleep(3)
+        self.assertEqual(self.state(), "GONE")
+        self.assertFalse(dev.requests(CTL, CTL_SYNC), "no QMI to a node of another driver")
+        self.assertIn("not qmi_wwan", self.env.uqmid_output())
+
+        # back in QMI mode: reopened as before
+        self.bind(sysfs, "qmi_wwan")
+        self.wait_state("POWEROFF", timeout=10)
+        self.assertTrue(dev.requests(CTL, CTL_SYNC))
 
     def test_silent_modem_is_resynced_then_unresponsive(self):
         dev = self.start()

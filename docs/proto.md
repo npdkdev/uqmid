@@ -70,7 +70,9 @@ in an APN or password reach uqmid as they are.
    (uqmid has read the session's addresses). Gives up at once
    when the modem is `failed` or `gone` or the SIM needs a PIN or PUK it
    cannot get (below), else after `2 * timeout + 20` seconds (no limit with
-   `timeout` 0). On giving up it calls `down`, so uqmid stops trying, and
+   `timeout` 0). Seconds in which the modem is still `resync` or
+   `unresponsive` (a modem booting after power on, up to
+   `UQMID_BOOT_GRACE`, default 90) do not count against that limit. On giving up it calls `down`, so uqmid stops trying, and
    reports the error to netifd.
 6. Hand the interface to netifd: the interface name from `status` (from
    sysfs in the tests), `data` `{"modem": "<uqmid name>"}`, then IPv6 and

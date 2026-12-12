@@ -21,6 +21,7 @@
 
 /* Used by uqmid to contain the modem state */
 
+#include <limits.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -115,6 +116,51 @@ uqmid_modem_open(struct modem *modem)
 	modem->qmi->timeout_cb_data = modem;
 
 	return 0;
+}
+
+/* sysfs root for the driver check; tests point UQMID_SYSFS at a fake tree */
+static const char *
+modem_sysfs_root(void)
+{
+	const char *root = getenv("UQMID_SYSFS");
+
+	if (root && *root)
+		return root;
+	/* the fake device has no sysfs entry: test mode skips the check */
+	return uqmid_test_mode ? NULL : "/sys";
+}
+
+/* Whether the device node is a QMI control node: its USB interface is bound
+ * to qmi_wwan. After the modem moves to another USB configuration (MBIM)
+ * the same /dev/cdc-wdm0 is an MBIM node, and QMI requests sent there
+ * starve the MBIM client. A node whose driver cannot be read (another bus,
+ * no sysfs) counts as QMI, as before. */
+bool
+uqmid_modem_node_is_qmi(const struct modem *modem, char *driver, size_t len)
+{
+	const char *root = modem_sysfs_root();
+	char real[PATH_MAX], path[PATH_MAX], link[PATH_MAX];
+	const char *node, *name;
+	ssize_t n;
+
+	if (driver && len)
+		driver[0] = '\0';
+	if (!root)
+		return true;
+	/* the device may be named through a link (/dev/serial/by-id/...) */
+	node = realpath(modem->device, real) ? real : modem->device;
+	name = strrchr(node, '/');
+	name = name ? name + 1 : node;
+	snprintf(path, sizeof(path), "%s/class/usbmisc/%s/device/driver", root, name);
+	n = readlink(path, link, sizeof(link) - 1);
+	if (n < 0)
+		return true;
+	link[n] = '\0';
+	name = strrchr(link, '/');
+	name = name ? name + 1 : link;
+	if (driver && len)
+		snprintf(driver, len, "%s", name);
+	return !strcmp(name, "qmi_wwan");
 }
 
 /* Close the device node right away; every pending request fails with

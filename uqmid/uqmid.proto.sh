@@ -329,9 +329,17 @@ uqmid_setup() {
 
 	echo "Waiting for the session"
 	limit=$((2 * timeout + 20))
+	# a modem that does not answer yet is still booting (the DW5821E's QMI
+	# answers 30-60 s after power on): those seconds, up to boot_grace, do
+	# not count against the limit
+	boot_grace="${UQMID_BOOT_GRACE:-90}"
+	booting=0
 	while :; do
 		uqmid_status "$name"
 		case "$state" in
+		resync|unresponsive)
+			[ "$booting" -lt "$boot_grace" ] && booting=$((booting + 1))
+			;;
 		live)
 			# live and not yet connected: the addresses are being read
 			[ "$connected" = 1 ] && break
@@ -378,8 +386,8 @@ uqmid_setup() {
 			;;
 		esac
 
-		if [ "$timeout" != 0 ] && [ "$waited" -ge "$limit" ]; then
-			echo "No session after $limit seconds, modem in ${state:-no state}: $last_error"
+		if [ "$timeout" != 0 ] && [ $((waited - booting)) -ge "$limit" ]; then
+			echo "No session after $waited seconds, modem in ${state:-no state}: $last_error"
 			set -- $(uqmid_timeout_error)
 			uqmid_fail "$interface" "$name" "$@"
 			return 1
