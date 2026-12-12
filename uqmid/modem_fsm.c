@@ -1,5 +1,7 @@
 
+#include <arpa/inet.h>
 #include <assert.h>
+#include <string.h>
 
 #include "osmocom/fsm.h"
 #include "osmocom/utils.h"
@@ -42,6 +44,13 @@
 #define T_RETRY_S 5
 /* longest wait between reconnects after the session failed or dropped */
 #define T_RECONNECT_MAX_S 64
+/* LIVE reads the current settings this often, to notice a session that the
+ * modem set up again with other addresses without telling */
+#define T_SESSION_CHECK_S 30
+/* ... and this long after an indication that may mean such a change */
+#define T_CHECK_SOON_S 3
+/* STOP_IFACE waits this long for the stop network answers */
+#define T_STOP_IFACE_S 10
 #define QMI_WDA_SET_DATA_FORMAT 0x0020
 
 /* Timeout number */
@@ -930,6 +939,8 @@ static void subscribe_result_cb(struct qmi_service *service, struct qmi_request 
 	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_SUBSCRIBED, (void *)(long)le16_to_cpu(req->msg->svc.message));
 }
 
+static void modem_check_soon(struct modem *modem);
+
 /* the registration state of a serving system answer or indication */
 static void nas_registration_state(struct modem *modem, uint8_t state)
 {
@@ -989,6 +1000,10 @@ static void nas_serving_system_ind_cb(struct qmi_service *service, struct qmi_ms
 
 	if (modem->fi->state == MODEM_ST_NETSEARCH && state >= 0)
 		nas_registration_state(modem, state);
+	/* a new radio or network can come with a new session (bug 1 of the
+	 * first hardware test: a mode change gave a new address) */
+	if (modem->fi->state == MODEM_ST_LIVE)
+		modem_check_soon(modem);
 }
 
 static void nas_force_search_cb(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg)
@@ -1115,6 +1130,39 @@ static void modem_stop_session(struct modem *modem, bool count)
 			continue;
 		if (count)
 			modem->stops_pending++;
+	}
+}
+
+/* down: stop the session, STOP_IFACE waits for the answers. Until they
+ * came, status does not say live, so an up right after it (ifup on a live
+ * interface) waits for the new session, not the old one. */
+static void modem_stop_iface(struct osmo_fsm_inst *fi)
+{
+	struct modem *modem = fi->priv;
+
+	modem_stop_session(modem, true);
+	if (modem->stops_pending) {
+		osmo_fsm_inst_state_chg(fi, MODEM_ST_STOP_IFACE, T_STOP_IFACE_S, 0);
+		return;
+	}
+	modem_bearer_clear(modem);
+	osmo_fsm_inst_state_chg(fi, MODEM_ST_REGISTERED, 0, 0);
+}
+
+static void modem_st_stop_iface(struct osmo_fsm_inst *fi, uint32_t event, void *data)
+{
+	struct modem *modem = fi->priv;
+
+	switch (event) {
+	case MODEM_EV_RX_STOPPED:
+		if (modem->stops_pending && --modem->stops_pending == 0) {
+			modem_bearer_clear(modem);
+			osmo_fsm_inst_state_chg(fi, MODEM_ST_REGISTERED, 0, 0);
+		}
+		break;
+	default:
+		/* the indications of our own stop */
+		break;
 	}
 }
 
@@ -1252,6 +1300,9 @@ static void wds_packet_service_ind_cb(struct qmi_service *service, struct qmi_ms
 
 	if (!connected)
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_PACKET_DISCONNECTED, (void *)(long)idx);
+	else if (modem->fi->state == MODEM_ST_LIVE)
+		/* connected again or reconfigured: the addresses may be new */
+		modem_check_soon(modem);
 }
 
 static void modem_st_start_iface_onenter(struct osmo_fsm_inst *fi, uint32_t old_state)
@@ -1393,77 +1444,179 @@ static int netmask_to_prefix(uint32_t mask)
 	return prefix;
 }
 
+/* the settings that netifd uses: a change of these is a new session for it */
+static bool bearer_settings_differ(const struct modem_bearer *a, const struct modem_bearer *b)
+{
+	return memcmp(&a->addr, &b->addr, sizeof(a->addr)) || a->prefix != b->prefix ||
+	       memcmp(&a->gateway, &b->gateway, sizeof(a->gateway)) ||
+	       memcmp(&a->dns1, &b->dns1, sizeof(a->dns1)) || memcmp(&a->dns2, &b->dns2, sizeof(a->dns2));
+}
+
+static const char *bearer_addr_str(const struct modem_bearer *bearer, char *buf, size_t len)
+{
+	const struct sockaddr_storage *ss = &bearer->addr;
+	const void *addr = ss->ss_family == AF_INET6 ? (const void *)&((const struct sockaddr_in6 *)ss)->sin6_addr
+						     : (const void *)&((const struct sockaddr_in *)ss)->sin_addr;
+
+	if (!ss->ss_family || !inet_ntop(ss->ss_family, addr, buf, len))
+		return "none";
+	return buf;
+}
+
+/* every get current settings of a check answered */
+static void modem_settings_done(struct modem *modem)
+{
+	bool first = !modem->session_ready;
+
+	modem->session_ready = true;
+	if (!first && !modem->settings_changed)
+		return;
+	modem->settings_changed = false;
+	if (!first)
+		modem->session_start = time(NULL);
+	modem->session++;
+	uqmid_ubus_session_event(modem, first ? "started" : "changed");
+}
+
+static void modem_settings_answered(struct modem *modem)
+{
+	if (modem->settings_pending && --modem->settings_pending == 0)
+		modem_settings_done(modem);
+}
+
 static void wds_get_current_settings_cb(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg)
 {
 	struct modem *modem = req->cb_data;
 	struct qmi_wds_get_current_settings_response res = {};
 	int idx = bearer_of(modem, service);
-	struct modem_bearer *bearer;
+	struct modem_bearer *bearer, now = {};
+	char old_buf[INET6_ADDRSTRLEN], new_buf[INET6_ADDRSTRLEN];
 	int ret;
 
 	if (idx < 0 || modem->fi->state != MODEM_ST_LIVE)
 		return;
 	bearer = &modem->bearer[idx];
 
-	ret = msg ? qmi_parse_wds_get_current_settings_response(msg, &res) : req->ret;
+	/* req->ret: the modem's error, or < 0 without answer; without message
+	 * and without ret the request was not sent */
+	ret = req->ret ? req->ret : msg ? qmi_parse_wds_get_current_settings_response(msg, &res) : -1;
+	if (ret < 0 && modem->session_ready) {
+		/* no answer to a check: the next one asks again */
+		modem_log(modem, LOGL_NOTICE, "%s: no answer to get current settings", bearer_name(idx));
+		modem_settings_answered(modem);
+		return;
+	}
 	if (ret) {
-		/* without addresses netifd can't use the session: start it again */
+		/* without addresses netifd can't use the session, and a modem
+		 * that refuses them has no session: start it again */
 		modem_log(modem, LOGL_ERROR, "%s: failed to get the current settings: %d/%s", bearer_name(idx), ret,
 			  uqmid_error_str(ret));
+		modem->settings_pending = 0;
 		modem_session_lost(modem->fi, "Failed to get the current settings");
 		return;
 	}
 
-	bearer->mtu = res.set.mtu ? res.data.mtu : 0;
+	now.mtu = res.set.mtu ? res.data.mtu : 0;
 	if (idx == MODEM_BEARER_IPV4) {
 		if (!res.set.ipv4_address) {
 			modem_log(modem, LOGL_ERROR, "IPv4: the modem gave no address");
+			modem_settings_answered(modem);
 			return;
 		}
-		ipv4_to_sockaddr(res.data.ipv4_address, (struct sockaddr_in *)&bearer->addr);
-		bearer->prefix = res.set.ipv4_gateway_subnet_mask ?
-				 netmask_to_prefix(res.data.ipv4_gateway_subnet_mask) : 32;
+		ipv4_to_sockaddr(res.data.ipv4_address, (struct sockaddr_in *)&now.addr);
+		now.prefix = res.set.ipv4_gateway_subnet_mask ?
+			     netmask_to_prefix(res.data.ipv4_gateway_subnet_mask) : 32;
 		if (res.set.ipv4_gateway_address)
-			ipv4_to_sockaddr(res.data.ipv4_gateway_address, (struct sockaddr_in *)&bearer->gateway);
+			ipv4_to_sockaddr(res.data.ipv4_gateway_address, (struct sockaddr_in *)&now.gateway);
 		if (res.set.primary_ipv4_dns_address)
-			ipv4_to_sockaddr(res.data.primary_ipv4_dns_address, (struct sockaddr_in *)&bearer->dns1);
+			ipv4_to_sockaddr(res.data.primary_ipv4_dns_address, (struct sockaddr_in *)&now.dns1);
 		if (res.set.secondary_ipv4_dns_address)
-			ipv4_to_sockaddr(res.data.secondary_ipv4_dns_address, (struct sockaddr_in *)&bearer->dns2);
+			ipv4_to_sockaddr(res.data.secondary_ipv4_dns_address, (struct sockaddr_in *)&now.dns2);
 	} else {
 		if (!res.set.ipv6_address) {
 			modem_log(modem, LOGL_ERROR, "IPv6: the modem gave no address");
+			modem_settings_answered(modem);
 			return;
 		}
-		ipv6_to_sockaddr(res.data.ipv6_address.address, (struct sockaddr_in6 *)&bearer->addr);
-		bearer->prefix = res.data.ipv6_address.prefix_length;
+		ipv6_to_sockaddr(res.data.ipv6_address.address, (struct sockaddr_in6 *)&now.addr);
+		now.prefix = res.data.ipv6_address.prefix_length;
 		if (res.set.ipv6_gateway_address)
-			ipv6_to_sockaddr(res.data.ipv6_gateway_address.address, (struct sockaddr_in6 *)&bearer->gateway);
+			ipv6_to_sockaddr(res.data.ipv6_gateway_address.address, (struct sockaddr_in6 *)&now.gateway);
 		if (res.set.ipv6_primary_dns_address)
-			ipv6_to_sockaddr(res.data.ipv6_primary_dns_address, (struct sockaddr_in6 *)&bearer->dns1);
+			ipv6_to_sockaddr(res.data.ipv6_primary_dns_address, (struct sockaddr_in6 *)&now.dns1);
 		if (res.set.ipv6_secondary_dns_address)
-			ipv6_to_sockaddr(res.data.ipv6_secondary_dns_address, (struct sockaddr_in6 *)&bearer->dns2);
+			ipv6_to_sockaddr(res.data.ipv6_secondary_dns_address, (struct sockaddr_in6 *)&now.dns2);
 	}
-	modem_log(modem, LOGL_INFO, "%s: got the current settings", bearer_name(idx));
+
+	if (!bearer->addr.ss_family) {
+		modem_log(modem, LOGL_INFO, "%s: got the current settings, address %s", bearer_name(idx),
+			  bearer_addr_str(&now, new_buf, sizeof(new_buf)));
+	} else if (bearer_settings_differ(bearer, &now)) {
+		/* the modem set the session up again on its own */
+		modem_log(modem, LOGL_NOTICE, "%s: the modem changed the session settings, address %s -> %s",
+			  bearer_name(idx), bearer_addr_str(bearer, old_buf, sizeof(old_buf)),
+			  bearer_addr_str(&now, new_buf, sizeof(new_buf)));
+		modem->settings_changed = true;
+	}
+
+	bearer->addr = now.addr;
+	bearer->prefix = now.prefix;
+	bearer->gateway = now.gateway;
+	bearer->dns1 = now.dns1;
+	bearer->dns2 = now.dns2;
+	bearer->mtu = now.mtu;
+	modem_settings_answered(modem);
+}
+
+/* read the current settings of every family that is up */
+static void modem_check_settings(struct modem *modem)
+{
+	int idx, n = 0;
+
+	if (modem->settings_pending)
+		return;
+	for (idx = 0; idx < __MODEM_BEARER_MAX; idx++)
+		n += modem->bearer[idx].up;
+	if (!n) {
+		modem_settings_done(modem);
+		return;
+	}
+
+	/* a request that can't be sent is answered at once, without message */
+	modem->settings_pending = n;
+	for (idx = 0; idx < __MODEM_BEARER_MAX && modem->fi->state == MODEM_ST_LIVE; idx++) {
+		if (modem->bearer[idx].up)
+			tx_wds_get_current_settings(modem, bearer_wds(modem, idx), wds_get_current_settings_cb);
+	}
+}
+
+static void modem_check_soon(struct modem *modem)
+{
+	if (modem->check_soon)
+		return;
+	modem->check_soon = true;
+	osmo_timer_schedule(&modem->fi->timer, T_CHECK_SOON_S, 0);
 }
 
 static void modem_st_live_onenter(struct osmo_fsm_inst *fi, uint32_t old_state)
 {
 	struct modem *modem = fi->priv;
-	int idx;
 
 	modem->backoff = 0;
 	modem->session_start = time(NULL);
+	modem->session_ready = false;
+	modem->settings_changed = false;
+	modem->settings_pending = 0;
+	modem->check_soon = false;
 
 	/* down came while the session was starting */
 	if (!modem->want_up) {
-		modem_stop_session(modem, true);
+		modem_stop_iface(fi);
 		return;
 	}
 
-	for (idx = 0; idx < __MODEM_BEARER_MAX; idx++) {
-		if (modem->bearer[idx].up)
-			tx_wds_get_current_settings(modem, bearer_wds(modem, idx), wds_get_current_settings_cb);
-	}
+	osmo_timer_schedule(&fi->timer, T_SESSION_CHECK_S, 0);
+	modem_check_settings(modem);
 }
 
 static void modem_st_live(struct osmo_fsm_inst *fi, uint32_t event, void *data)
@@ -1472,13 +1625,6 @@ static void modem_st_live(struct osmo_fsm_inst *fi, uint32_t event, void *data)
 	int idx = (long) data;
 
 	switch (event) {
-	case MODEM_EV_RX_STOPPED:
-		/* stopped by down */
-		if (modem->stops_pending && --modem->stops_pending == 0) {
-			modem_bearer_clear(modem);
-			osmo_fsm_inst_state_chg(fi, MODEM_ST_REGISTERED, 0, 0);
-		}
-		break;
 	case MODEM_EV_RX_PACKET_DISCONNECTED:
 		/* the indication of our own stop: wait for the stop answers */
 		if (!modem->want_up || modem->stops_pending)
@@ -1553,6 +1699,16 @@ static int modem_fsm_timer_cb(struct osmo_fsm_inst *fi)
 		uqmi_service_send_simple(service, qmi_set_nas_get_serving_system_request, get_serving_system_cb, modem);
 		osmo_timer_schedule(&fi->timer, NAS_SERVICE_POLL_TIMEOUT_S, 0);
 		break;
+	case MODEM_ST_LIVE:
+		modem->check_soon = false;
+		osmo_timer_schedule(&fi->timer, T_SESSION_CHECK_S, 0);
+		modem_check_settings(modem);
+		break;
+	case MODEM_ST_STOP_IFACE:
+		modem_log(modem, LOGL_ERROR, "No answer to stop network, the session is taken as stopped");
+		modem_bearer_clear(modem);
+		osmo_fsm_inst_state_chg(fi, MODEM_ST_REGISTERED, 0, 0);
+		break;
 	case MODEM_ST_REGISTERED:
 		/* the reconnect wait is over */
 		modem->reconnect_pending = false;
@@ -1610,7 +1766,7 @@ static void modem_fsm_allstate_action(struct osmo_fsm_inst *fi, uint32_t event, 
 	case MODEM_EV_REQ_DOWN:
 		switch (fi->state) {
 		case MODEM_ST_LIVE:
-			modem_stop_session(modem, true);
+			modem_stop_iface(fi);
 			break;
 		case MODEM_ST_REGISTERED:
 			osmo_timer_del(&fi->timer);
@@ -1761,7 +1917,7 @@ static const struct osmo_fsm_state modem_states[] = {
 				 | S(MODEM_EV_RX_STARTED)
 				 | S(MODEM_EV_RX_STOPPED)
 				 | S(MODEM_EV_RX_PACKET_DISCONNECTED),
-		.out_state_mask = S(MODEM_ST_REGISTERED) | LIFECYCLE_STATES,
+		.out_state_mask = S(MODEM_ST_REGISTERED) | S(MODEM_ST_STOP_IFACE) | LIFECYCLE_STATES,
 		.name = "LIVE",
 		.action = modem_st_live,
 		.onenter = modem_st_live_onenter,
@@ -1792,6 +1948,17 @@ static const struct osmo_fsm_state modem_states[] = {
 		.out_state_mask = S(MODEM_ST_RESYNC) | S(MODEM_ST_GONE) | S(MODEM_ST_DESTROY),
 		.name = "UNRESPONSIVE",
 		.action = modem_st_unresponsive,
+	},
+	[MODEM_ST_STOP_IFACE] = {
+		/* late answers and the indications of the stop */
+		.in_event_mask = S(MODEM_EV_RX_SUCCEED)
+				 | S(MODEM_EV_RX_FAILED)
+				 | S(MODEM_EV_RX_STARTED)
+				 | S(MODEM_EV_RX_STOPPED)
+				 | S(MODEM_EV_RX_PACKET_DISCONNECTED),
+		.out_state_mask = S(MODEM_ST_REGISTERED) | LIFECYCLE_STATES,
+		.name = "STOP_IFACE",
+		.action = modem_st_stop_iface,
 	},
 };
 

@@ -416,7 +416,7 @@ these cases; `docs/migration.md` has the commands.
 
 1. **Upgrade in place**: install the `uqmid` and `uqmi` packages over
    upstream uqmi (opkg on OpenWrt 24.10 / ImmortalWrt 24.10). Expect
-   `opkg list-installed uqmi` to show `2026.12.11-r1`, `pidof uqmid`
+   `opkg list-installed uqmi` to show `2026.12.12-r1`, `pidof uqmid`
    to give a pid, and `/etc/rc.d/S*uqmid` to exist. Note any error the
    package manager prints.
 2. **Old config**: without touching `/etc/config/network`, `ifup` the
@@ -547,3 +547,55 @@ printed for the same commands on this modem, where there is a record.
    Start uqmid again.
 6. **Scan**: `time uqmi -s -d /dev/cdc-wdm0 --network-scan` finishes and
    prints the networks, or `Request timed out` within about 32 seconds.
+
+## Fixes of the 2026-12-12 test: `hwtest-fixes`
+
+The findings of the first hardware test (ImmortalWrt 25.12.2, DW5821E):
+a mode change left the interface on the old address, `ifup` on a live
+interface gave `wwan_4` no address, and every QMI message was in the log.
+Install the 2026.12.12 packages (with `/lib/netifd/uqmid-watch.sh`), bring
+`wwan` up as in `phase3-proto` (default `dhcp`), and keep `logread -f` and
+`ubus listen 'uqmid.*'` open.
+
+1. **Mode change**: note `ubus call uqmid.modem.wwan status` (`session`,
+   `ipv4.address`) and `ifstatus wwan_4` (address). Then `uqmi -d
+   /dev/cdc-wdm0 --set-network-modes lte` (or `--set-network-modes
+   lte,5gnr` back and forth). Wait 60 seconds. Note any `the modem changed
+   the session settings` line and `session` events. Then check:
+   `ubus call uqmid.modem.wwan wds_get_current_settings` and
+   `status` give the same IPv4 address; `ifstatus wwan_4` has that
+   address's network (the DHCP lease of the new session); `ping -c 3 -I
+   wwan0 1.1.1.1` and `ping -c 3 openwrt.org` work. If the address did not
+   change, note it and repeat with another mode (`umts`, then back).
+2. **No indication**: if the modem sends no indication for the change
+   (no `serving_system` or `packet_service` event in step 1), the check
+   every 30 seconds must still find it: the interface is restarted within
+   about 40 seconds. Note how long it took (`logread` times of the
+   `changed the session settings` line and of netifd's `wwan` restart).
+3. **ifup on a live interface**: with the interface up, `ifup wwan`.
+   `ifstatus wwan_4` gets an address within about 30 seconds, data flows,
+   and `status` shows `session` one higher. Do it twice in a row.
+4. **Reconnect by uqmid**: with the interface up, take the antenna off
+   (or move the modem out of coverage) until the `packet_service` event
+   says `connected: false`, then put it back. When uqmid has started the
+   session again (`session` event with `started`), netifd restarts the
+   interface by itself and `wwan_4` gets a new lease. Note the time from
+   the event to the new lease.
+5. **Log**: after steps 1 to 4, `logread -e uqmid | grep -c -e "Transmit
+   message" -e "Process message" -e "Received Event"` gives 0, while state
+   changes (`state_chg to`) and errors are still there. Then `touch
+   /etc/config/uqmid; uci set
+   uqmid.main=uqmid; uci set uqmid.main.debug=1; uci commit uqmid;
+   /etc/init.d/uqmid restart; ifup wwan`: the per-message lines are back.
+   Set it back with `uci delete uqmid.main; uci commit uqmid;
+   /etc/init.d/uqmid restart; ifup wwan`.
+6. **Teardown message**: `ifdown wwan` still logs `notify_proto ...
+   (Permission denied)` once, as upstream `qmi.sh` does (netifd refuses
+   updates during a teardown); note any other error.
+7. **Network time**: `ubus call uqmid.modem.wwan nas_get_network_time`
+   and `uqmi -s -d /dev/cdc-wdm0 --get-network-time` give the same. If
+   qmicli is installed, compare with `qmicli -d /dev/cdc-wdm0
+   --nas-get-network-time` while uqmid is stopped (`/etc/init.d/uqmid
+   stop`, since qmicli opens the device; start it again after). The date
+   and time are UTC; `timezone_offset` is in minutes (420 for UTC+7). Note
+   whether the modem sends `3gpp` at all.

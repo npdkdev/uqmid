@@ -14,6 +14,10 @@
 # where the network interface of the control device is looked up; the
 # tests change it, nothing else does
 UQMID_SYSFS="${UQMID_SYSFS:-/sys}"
+# the watch of a set up interface (uqmid.watch.sh) and the restart flag it
+# leaves for the teardown
+UQMID_WATCH="${UQMID_WATCH:-/lib/netifd/uqmid-watch.sh}"
+UQMID_RUNDIR="${UQMID_RUNDIR:-/var/run/uqmid}"
 
 # the options of proto qmi (OpenWrt 24.10 qmi.sh), names and types unchanged
 uqmid_init_config() {
@@ -71,13 +75,18 @@ uqmid_find_modem() {
 	return 1
 }
 
-# uqmid_status <name>: sets state, last_error and status_ifname
+# uqmid_status <name>: sets state, connected, session, last_error and
+# status_ifname
 uqmid_status() {
 	state=
+	connected=
+	session=
 	last_error=
 	status_ifname=
 	json_load "$(ubus call "uqmid.modem.$1" status 2>/dev/null)" 2>/dev/null || return 1
 	json_get_var state state
+	json_get_var connected connected
+	json_get_var session session
 	json_get_var last_error last_error
 	json_get_var status_ifname ifname
 }
@@ -166,7 +175,7 @@ uqmid_setup() {
 	local profile v6profile dhcp dhcpv6 autoconnect plmn timeout mtu roaming
 	json_get_vars profile v6profile dhcp dhcpv6 autoconnect plmn timeout mtu roaming
 
-	local devname ifname name state last_error status_ifname pin_retries
+	local devname ifname name state connected session setup_session last_error status_ifname pin_retries
 	local first_retries limit waited=0 zone
 	local addr prefix gateway dns d
 
@@ -284,7 +293,8 @@ uqmid_setup() {
 		uqmid_status "$name"
 		case "$state" in
 		live)
-			break
+			# live and not yet connected: the addresses are being read
+			[ "$connected" = 1 ] && break
 			;;
 		failed)
 			echo "Modem failed: $last_error"
@@ -339,6 +349,9 @@ uqmid_setup() {
 	done
 
 	[ -n "$status_ifname" ] && ifname="$status_ifname"
+	# the session whose addresses netifd gets; the watch restarts the
+	# interface when uqmid has another one
+	setup_session="$session"
 	echo "Setting up $ifname"
 
 	proto_init_update "$ifname" 1
@@ -415,13 +428,16 @@ uqmid_setup() {
 			ubus call network add_dynamic "$(json_dump)"
 		fi
 	}
+
+	[ -n "$setup_session" ] && [ -x "$UQMID_WATCH" ] &&
+		proto_run_command "$interface" "$UQMID_WATCH" "$interface" "$name" "$setup_session"
 	return 0
 }
 
 # uqmid_teardown <interface>: stops the session; the modem stays in uqmid
 uqmid_teardown() {
 	local interface="$1"
-	local device name d
+	local device name d restart flagged= state connected session last_error status_ifname
 
 	json_get_vars device
 	[ -n "$ctl_device" ] && device=$ctl_device
@@ -429,9 +445,24 @@ uqmid_teardown() {
 	echo "Stopping network $interface"
 
 	d="$(readlink -f "$device" 2>/dev/null)"
-	uqmid_find_modem "$device" "$d" &&
-		ubus call "uqmid.modem.$name" down > /dev/null 2>&1
+	# the watch ended for a new session: keep it, the setup that netifd
+	# runs next hands it on
+	restart="$UQMID_RUNDIR/$interface.restart"
+	[ -f "$restart" ] && {
+		read -r flagged < "$restart"
+		rm -f "$restart"
+	}
+	uqmid_find_modem "$device" "$d" && {
+		if [ -n "$flagged" ] && uqmid_status "$name" && [ "$state" = live ] &&
+			[ "$connected" = 1 ] && [ "$session" = "$flagged" ]; then
+			echo "Keeping the new session $session of $name"
+		else
+			ubus call "uqmid.modem.$name" down > /dev/null 2>&1
+		fi
+	}
 
+	# as qmi.sh; netifd refuses updates during a teardown and logs
+	# "Permission denied" for it (docs/proto.md)
 	proto_init_update "*" 0
 	proto_send_update "$interface"
 }

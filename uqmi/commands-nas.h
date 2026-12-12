@@ -37,6 +37,7 @@
 	__uqmi_command(nas_get_cell_location_info, get-cell-location-info, no, QMI_SERVICE_NAS), \
 	__uqmi_command(nas_get_tx_rx_info, get-tx-rx-info, required, QMI_SERVICE_NAS), \
 	__uqmi_command(nas_get_home_network, get-home-network, no, QMI_SERVICE_NAS), \
+	__uqmi_command(nas_get_network_time, get-network-time, no, QMI_SERVICE_NAS), \
 	__uqmi_command(nas_get_operator_name, get-operator-name, no, QMI_SERVICE_NAS), \
 	__uqmi_command(nas_get_rf_band_info, get-rf-band-info, no, QMI_SERVICE_NAS), \
 	__uqmi_command(nas_get_system_selection, get-system-selection, no, QMI_SERVICE_NAS), \
@@ -65,6 +66,7 @@
 		"  --get-cell-location-info:         Get Cell Location Info\n" \
 		"  --get-tx-rx-info <radio>:         Get TX/RX Info (gsm, umts, lte, 5gnr)\n" \
 		"  --get-home-network:               Get home network\n" \
+		"  --get-network-time:               Get the time the network sent (NITZ, UTC)\n" \
 		"  --get-operator-name:              Get operator name\n" \
 		"  --get-rf-band-info:               Get RF band information\n" \
 		"  --get-system-selection:           Get system selection preference\n" \

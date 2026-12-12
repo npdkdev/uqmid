@@ -298,6 +298,14 @@ void uqmid_ubus_packet_service_event(struct modem *modem, bool connected, int ip
 	uqmid_ubus_modem_event(modem, "packet_service", ev_fields.head);
 }
 
+void uqmid_ubus_session_event(struct modem *modem, const char *reason)
+{
+	blob_buf_init(&ev_fields, 0);
+	blobmsg_add_u32(&ev_fields, "session", modem->session);
+	blobmsg_add_string(&ev_fields, "reason", reason);
+	uqmid_ubus_modem_event(modem, "session", ev_fields.head);
+}
+
 void uqmid_ubus_sim_event(struct modem *modem, const char *state)
 {
 	blob_buf_init(&ev_fields, 0);
@@ -638,7 +646,10 @@ static const char *sockaddr_str(const struct sockaddr_storage *ss, char *buf, si
 /* a bearer counts as connected once its addresses arrived */
 static bool bearer_connected(struct modem *modem, int idx)
 {
-	return modem->fi->state == MODEM_ST_LIVE && modem->bearer[idx].up && modem->bearer[idx].addr.ss_family;
+	/* session_ready: every family got its first settings, so status
+	 * never shows a session half read */
+	return modem->fi->state == MODEM_ST_LIVE && modem->session_ready && modem->bearer[idx].up &&
+	       modem->bearer[idx].addr.ss_family;
 }
 
 static void blob_add_bearer(struct blob_buf *blob, struct modem *modem, int idx, const char *name)
@@ -681,6 +692,7 @@ static int modem_status(struct ubus_context *ctx, struct ubus_object *obj, struc
 	blobmsg_add_u32(&b, "mux_id", 0);
 	blobmsg_add_u32(&b, "uptime", (v4 || v6) ? (uint32_t)(time(NULL) - modem->session_start) : 0);
 	blobmsg_add_string(&b, "last_error", modem->last_error ? modem->last_error : "");
+	blobmsg_add_u32(&b, "session", modem->session);
 	if (v4)
 		blob_add_bearer(&b, modem, MODEM_BEARER_IPV4, "ipv4");
 	if (v6)

@@ -29,6 +29,7 @@ void uqmid_ubus_modem_state_event(struct modem *modem, const char *previous);
 void uqmid_ubus_modem_event(struct modem *modem, const char *event, struct blob_attr *fields);
 void uqmid_ubus_sim_event(struct modem *modem, const char *state);
 void uqmid_ubus_packet_service_event(struct modem *modem, bool connected, int ip_family, int reason);
+void uqmid_ubus_session_event(struct modem *modem, const char *reason);
 const char *uqmid_state_str(const char *fsm_name, char *buf, size_t len);
 
 #endif /* __UQMID_UBUS_H */

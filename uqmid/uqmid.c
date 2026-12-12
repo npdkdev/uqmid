@@ -30,6 +30,7 @@
 #include <getopt.h>
 #include <signal.h>
 
+#include "logging.h"
 #include "qmi-message.h"
 #include "uqmid.h"
 #include "ubus.h"
@@ -39,6 +40,7 @@ bool uqmid_test_mode = false;
 static const struct option uqmid_getopt[] = {
 	{ "ubus-socket", required_argument, NULL, 's' },
 	{ "test-mode", no_argument, NULL, 'T' },
+	{ "debug", no_argument, NULL, 'd' },
 	{ "help", no_argument, NULL, 'h' },
 	{ NULL, 0, NULL, 0 }
 };
@@ -50,6 +52,7 @@ static int usage(const char *progname)
 		"  --ubus-socket, -s PATH:  connect to the ubus socket at PATH\n"
 		"  --test-mode, -T:         test only: never touch sysfs or network\n"
 		"                           interfaces (used with a fake QMI device)\n"
+		"  --debug, -d:             log every QMI message and FSM event\n"
 		"\n", progname);
 	return 1;
 }
@@ -64,7 +67,7 @@ int main(int argc, char **argv)
 	const char *ubus_socket = NULL;
 	int ch, ret;
 
-	while ((ch = getopt_long(argc, argv, "s:Th", uqmid_getopt, NULL)) != -1) {
+	while ((ch = getopt_long(argc, argv, "s:Tdh", uqmid_getopt, NULL)) != -1) {
 		switch(ch) {
 		case 's':
 			ubus_socket = optarg;
@@ -72,10 +75,16 @@ int main(int argc, char **argv)
 		case 'T':
 			uqmid_test_mode = true;
 			break;
+		case 'd':
+			uqmid_log_level = LOGL_DEBUG;
+			break;
 		default:
 			return usage(argv[0]);
 		}
 	}
+
+	/* procd reads stdout from a pipe: one line at a time, as stderr */
+	setvbuf(stdout, NULL, _IOLBF, 0);
 
 	/* a request or an answer that does not fit uqmi's message buffers
 	 * fails instead of aborting the daemon */

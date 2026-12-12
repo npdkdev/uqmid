@@ -36,13 +36,18 @@
 #define LOGPSRC(ss, level, caller_file, caller_line, fmt, args...) \
 	LOGPSRCC(ss, level, caller_file, caller_line, 0, fmt, ##args)
 
-/* TODO: implement proper logging */
+/* uqmid's logging (logging.c): a level and stdout or stderr, no subsystems */
+extern int uqmid_log_level;
+void uqmid_log(int level, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+
 #define LOGPSRCC(ss, level, caller_file, caller_line, cont, fmt, args...) \
 	do { \
+		if ((level) < uqmid_log_level) \
+			break; \
 		if (caller_file) \
-			fprintf(stderr, "%d: %s:%d: " fmt, level, (char *) caller_file, caller_line, ##args); \
+			uqmid_log(level, "%d: %s:%d: " fmt, level, (char *) caller_file, caller_line, ##args); \
 		else \
-			fprintf(stderr, "%d: %s:%d: " fmt, level, __FILE__, __LINE__, ##args); \
+			uqmid_log(level, "%d: %s:%d: " fmt, level, __FILE__, __LINE__, ##args); \
 	} while(0)
 
 #define osmo_log_backtrace(ss, level) fprintf(stderr, "%s:%d: backtrace not compiled in.", __FILE__, __LINE__);

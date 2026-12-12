@@ -20,6 +20,7 @@ enum modem_fsm_state {
 	/* new states go last: dump reports the state number */
 	MODEM_ST_GONE,
 	MODEM_ST_UNRESPONSIVE,
+	MODEM_ST_STOP_IFACE,
 };
 
 enum modem_fsm_event {

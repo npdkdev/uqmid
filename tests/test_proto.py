@@ -82,6 +82,9 @@ class Proto(EnvTestCase):
                     os.path.join(self.proto_dir, "uqmid.sh"))
         shutil.copy(os.path.join(REPO, "uqmid", "qmi.proto.sh"),
                     os.path.join(self.proto_dir, "qmi.sh"))
+        self.watch = os.path.join(w, "lib", "netifd", "uqmid-watch.sh")
+        shutil.copy(os.path.join(REPO, "uqmid", "uqmid.watch.sh"), self.watch)
+        self.rundir = os.path.join(w, "run")
         self.bin = os.path.join(w, "bin")
         os.makedirs(self.bin)
         for tool in ("ubus", "uqmi"):
@@ -97,7 +100,7 @@ class Proto(EnvTestCase):
                                   os.environ.get("PATH", "/usr/bin:/bin")]),
             NETIFD_LOG=self.netifd_log,
             UBUS_REAL=self.env.ubus_bin, UBUS_SOCKET=self.env.sock,
-            UQMID_SYSFS=self.sysfs)
+            UQMID_SYSFS=self.sysfs, UQMID_WATCH=self.watch, UQMID_RUNDIR=self.rundir)
         self.env_vars.update(jshn_env())
 
     def start_uqmid(self):
@@ -413,6 +416,113 @@ class QmiConfigs(Proto):
         self.setup_ok(self.config(delay="3"))
         self.assertGreaterEqual(self.elapsed, 3)
         self.assertGreater(self.elapsed, quick + 2)
+
+
+
+WDS_GET_CURRENT_SETTINGS = 0x002D
+WDS_STOP_NETWORK = 0x0021
+NAS_SERVING_SYSTEM = 0x0024
+# 198.51.100.40/30, gateway .41, the fixture's DNS servers
+NEW_V4 = [[21, "350200c0"], [22, "356433c6"], [30, "286433c6"], [32, "296433c6"],
+          [33, "fcffffff"], [41, "dc050000"], [43, "04"]]
+
+
+class NewSession(Proto):
+    """netifd gets the session that uqmid has (hardware test of 2026-12-12)."""
+
+    def new_settings(self):
+        self.dev.cmd(cmd="respond", service=1, message=WDS_GET_CURRENT_SETTINGS,
+                     tlvs=NEW_V4, replace=True)
+
+    def static_address(self):
+        for u in self.updates():
+            for c in u["calls"]:
+                if c[0] == "proto_add_ipv4_address":
+                    return c[1]
+        return None
+
+    def run_watch(self, session, timeout=30):
+        env = dict(self.env_vars, UQMID_WATCH_INTERVAL="0.2")
+        return subprocess.run(self.shell + [self.watch, "wan", "wan", str(session)],
+                              env=env, capture_output=True, text=True, timeout=timeout)
+
+    def test_setup_starts_the_watch(self):
+        self.setup_ok(self.config())
+        self.assertEqual(self.calls("proto_run_command"),
+                         [["wan", self.watch, "wan", "wan", "1"]])
+
+    def test_ifup_on_a_live_interface(self):
+        # ifup: teardown and setup right after it, while the modem is slow
+        # to answer; the address that netifd gets is the new session's
+        self.setup_ok(self.config(dhcp="0"))
+        self.assertEqual(self.static_address(), "192.0.2.20")
+        self.new_settings()
+        self.dev.cmd(cmd="delay", ms=300)
+        self.run_proto("qmi", "teardown", self.config(dhcp="0"))
+        open(self.netifd_log, "w").close()
+        self.setup_ok(self.config(dhcp="0"))
+        status = self.status()
+        self.assertEqual(self.static_address(), "198.51.100.40")
+        self.assertEqual(self.static_address(), status["ipv4"]["address"])
+        self.assertEqual(status["session"], 2)
+        self.assertEqual(self.calls("proto_run_command"), [["wan", self.watch, "wan", "wan", "2"]])
+
+    def test_ifup_with_dhcp_gets_a_new_session(self):
+        self.setup_ok(self.config())
+        self.dev.cmd(cmd="delay", ms=300)
+        self.run_proto("qmi", "teardown", self.config())
+        open(self.netifd_log, "w").close()
+        self.setup_ok(self.config())
+        # the DHCP interface on top was added again (on the router wan_4
+        # got no address)
+        self.assertEqual(len(self.dynamic()), 1)
+        self.assertEqual(self.status()["session"], 2)
+
+    def test_watch_ends_on_a_changed_session(self):
+        self.setup_ok(self.config(dhcp="0"))
+        self.new_settings()
+        self.dev.cmd(cmd="indicate", service=3, message=NAS_SERVING_SYSTEM,
+                     tlvs=[[0x01, "010101020108"]])
+        r = self.run_watch(1)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("new session (1 -> 2)", r.stdout)
+        with open(os.path.join(self.rundir, "wan.restart")) as f:
+            self.assertEqual(f.read().strip(), "2")
+
+        # netifd restarts the interface: the teardown keeps the session
+        # and the setup hands its addresses on
+        open(self.netifd_log, "w").close()
+        self.assertEqual(self.run_proto("qmi", "teardown", self.config(dhcp="0")), 0, self.output)
+        self.assertEqual(self.ubus_calls("uqmid.modem.wan", "down"), [])
+        self.assertFalse(os.path.exists(os.path.join(self.rundir, "wan.restart")))
+        self.setup_ok(self.config(dhcp="0"))
+        self.assertEqual(self.static_address(), "198.51.100.40")
+        self.assertTrue(self.dev.cmd(cmd="modem")["sessions"])
+        self.assertEqual(self.dev.requests(1, WDS_STOP_NETWORK), [])
+
+    def test_watch_ends_on_uqmid_reconnect(self):
+        # a session that uqmid started again by itself
+        self.setup_ok(self.config())
+        self.dev.cmd(cmd="drop_session")
+        r = self.run_watch(1)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("new session (1 -> 2)", r.stdout)
+
+    def test_watch_keeps_running_without_a_change(self):
+        self.setup_ok(self.config())
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.run_watch(1, timeout=3)
+        self.assertFalse(os.path.exists(os.path.join(self.rundir, "wan.restart")))
+
+    def test_stale_flag_does_not_keep_the_session(self):
+        # a flag for another session: the teardown stops as always
+        self.setup_ok(self.config())
+        os.makedirs(self.rundir)
+        with open(os.path.join(self.rundir, "wan.restart"), "w") as f:
+            f.write("7\n")
+        self.run_proto("qmi", "teardown", self.config())
+        self.assertEqual(len(self.ubus_calls("uqmid.modem.wan", "down")), 1)
+        self.assertFalse(os.path.exists(os.path.join(self.rundir, "wan.restart")))
 
 
 class QmiErrors(Proto):

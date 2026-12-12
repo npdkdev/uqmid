@@ -13,11 +13,11 @@ yet: the cases for that are in `docs/hardware-test.md`.
 
 | package | installs | replaces |
 |---|---|---|
-| `uqmid` | `/usr/sbin/uqmid`, `/lib/netifd/proto/uqmid.sh`, `/etc/hotplug.d/usbmisc/01-uqmid`, `/etc/init.d/uqmid` | nothing |
+| `uqmid` | `/usr/sbin/uqmid`, `/lib/netifd/proto/uqmid.sh`, `/lib/netifd/uqmid-watch.sh`, `/etc/hotplug.d/usbmisc/01-uqmid`, `/etc/init.d/uqmid` | nothing |
 | `uqmi` | `/sbin/uqmi` (a client of uqmid), `/lib/netifd/proto/qmi.sh` (hands `proto qmi` to uqmid) | upstream `uqmi` |
 
 The new `uqmi` package has the same name as upstream's and a higher
-version (the date of this source, `2026.12.11`, against upstream's
+version (the date of this source, `2026.12.12`, against upstream's
 `2025.07.30~7914da43-r2`), so opkg and apk install it as an upgrade of
 upstream uqmi: the two files change owner, and no part of the old uqmi,
 which opens the modem itself, stays on the router. It depends on `uqmid`.

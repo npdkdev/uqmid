@@ -10,6 +10,7 @@ Tested against the fake device only.
 """
 
 import os
+import time
 import unittest
 
 from harness import EnvTestCase, wait_for
@@ -30,7 +31,7 @@ class SessionBase(EnvTestCase):
         super().setUp()
         self.dev = self.env.fake_device(fixtures=[DEFAULT_MODEM])
         self.before_add()
-        self.env.start_uqmid()
+        self.env.start_uqmid(*(["-d"] if getattr(self, "debug_option", False) else []))
         self.log = self.env.listen("uqmid.*")
         rc, _ = self.env.ubus("uqmid", "add_modem", {"name": "modem0", "device": self.dev.path})
         self.assertEqual(rc, 0)
@@ -164,6 +165,43 @@ class Session(SessionBase):
         self.call("down")
 
 
+
+class LoggingBase(SessionBase):
+    """Every QMI message and FSM event is logged only with uqmid -d; state
+    changes, session changes and errors always are (hardware test of
+    2026-12-12: the per-message lines filled the system log)."""
+
+    PER_MESSAGE = ("Transmit message", "Process message", "Received Event")
+
+    def go_live(self):
+        self.call("configure", {"apn": "internet.example"})
+        self.call("up")
+        self.wait_state("LIVE", timeout=20)
+        wait_for(lambda: self.call("status")["connected"], what="connected")
+        return self.env.uqmid_output()
+
+
+class Logging(LoggingBase):
+    def test_default(self):
+        out = self.go_live()
+        for line in self.PER_MESSAGE:
+            self.assertNotIn(line, out)
+        self.assertIn("state_chg to LIVE", out)
+        self.assertIn("IPv4: got the current settings, address 192.0.2.20", out)
+
+
+class DebugLogging(LoggingBase):
+    def setUp(self):
+        self.debug_option = True
+        super().setUp()
+
+    def test_debug_option(self):
+        out = self.go_live()
+        for line in self.PER_MESSAGE:
+            self.assertIn(line, out)
+        self.assertIn("state_chg to LIVE", out)
+
+
 class DualStack(SessionBase):
     """pdptype ipv4v6 runs one session per family on two WDS clients."""
 
@@ -232,6 +270,168 @@ class DualStack(SessionBase):
                  what="two new sessions")
         self.wait_state("LIVE")
         self.assertEqual(self.families(), [4, 6])
+
+
+SESSION_EVENT = MODEM + ".session"
+SVC_WDS, SVC_NAS = 1, 3
+WDS_STOP_NETWORK = 0x0021
+WDS_PACKET_SERVICE_STATUS = 0x0022
+WDS_GET_CURRENT_SETTINGS = 0x002D
+NAS_SERVING_SYSTEM = 0x0024
+# registered, attached, 3GPP, LTE (as in test_events.py)
+SERVING_SYSTEM = [[0x01, "010101020108"]]
+
+
+def ipv4_settings(address, gateway, dns1="350200c0", dns2="356433c6"):
+    """get current settings TLVs as in the fixture: address and gateway
+    as little endian hex, a /30"""
+    return [[21, dns1], [22, dns2], [30, address], [32, gateway], [33, "fcffffff"],
+            [41, "dc050000"], [43, "04"]]
+
+
+# 198.51.100.40/30, gateway .41: what the modem set up again with
+NEW_V4 = ipv4_settings("286433c6", "296433c6")
+
+
+class SessionChange(SessionBase):
+    """The modem sets the session up again by itself with other addresses
+    (hardware test of 2026-12-12: after a mode change the interface kept
+    10.103.148.106 while the modem had 10.93.13.229, and no data went
+    through). uqmid reads the current settings again, after an indication
+    and every 30 seconds, and counts a change as a new session."""
+
+    def go_live(self):
+        self.call("configure", {"apn": "internet.example"})
+        self.call("up")
+        self.wait_state("LIVE", timeout=20)
+        return wait_for(lambda: self.call("status")["connected"] and self.call("status"),
+                        what="status connected")
+
+    def session_events(self):
+        return [d for _, d in self.log.events(SESSION_EVENT)]
+
+    def new_settings(self, tlvs=NEW_V4):
+        self.dev.cmd(cmd="respond", service=SVC_WDS, message=WDS_GET_CURRENT_SETTINGS,
+                     tlvs=tlvs, replace=True)
+
+    def wait_address(self, address, timeout=10):
+        return wait_for(lambda: self.call("status").get("ipv4", {}).get("address") == address
+                        and self.call("status"), timeout=timeout,
+                        what="status address %s (now %s)" % (address, self.call("status").get("ipv4")))
+
+    def test_first_session(self):
+        status = self.go_live()
+        self.assertEqual(status["session"], 1)
+        wait_for(lambda: self.session_events(), what="session event")
+        self.assertEqual(self.session_events(), [{"name": "modem0", "session": 1, "reason": "started"}])
+
+    def test_new_address_after_serving_system_indication(self):
+        self.go_live()
+        self.new_settings()
+        self.dev.cmd(cmd="indicate", service=SVC_NAS, message=NAS_SERVING_SYSTEM, tlvs=SERVING_SYSTEM)
+        status = self.wait_address("198.51.100.40")
+        self.assertEqual(status["ipv4"], {"address": "198.51.100.40", "prefix": 30,
+                                          "gateway": "198.51.100.41",
+                                          "dns": ["192.0.2.53", "198.51.100.53"], "mtu": 1500})
+        self.assertEqual(status["session"], 2)
+        self.assertTrue(status["connected"])
+        self.assertEqual(status["state"], "live")
+        wait_for(lambda: len(self.session_events()) == 2, what="second session event")
+        self.assertEqual(self.session_events()[1], {"name": "modem0", "session": 2, "reason": "changed"})
+        # the modem's session is used as it is: nothing was stopped
+        self.assertEqual(self.dev.requests(SVC_WDS, WDS_STOP_NETWORK), [])
+        self.assertIn("changed the session settings, address 192.0.2.20 -> 198.51.100.40",
+                      self.env.uqmid_output())
+
+    def test_new_address_after_packet_service_indication(self):
+        self.go_live()
+        self.new_settings()
+        # connected, 3GPP, LTE: the modem's own reconnect
+        self.dev.cmd(cmd="indicate", service=SVC_WDS, message=WDS_PACKET_SERVICE_STATUS,
+                     tlvs=[[0x01, "0200"]])
+        self.assertEqual(self.wait_address("198.51.100.40")["session"], 2)
+
+    def test_new_address_without_indication(self):
+        # no indication at all: the check every 30 seconds finds it
+        self.go_live()
+        self.new_settings()
+        self.assertEqual(self.wait_address("198.51.100.40", timeout=40)["session"], 2)
+
+    def test_same_settings_keep_the_session(self):
+        self.go_live()
+        before = len(self.dev.requests(SVC_WDS, WDS_GET_CURRENT_SETTINGS))
+        for _ in range(3):
+            self.dev.cmd(cmd="indicate", service=SVC_NAS, message=NAS_SERVING_SYSTEM,
+                         tlvs=SERVING_SYSTEM)
+        wait_for(lambda: len(self.dev.requests(SVC_WDS, WDS_GET_CURRENT_SETTINGS)) > before,
+                 timeout=10, what="a session check")
+        time.sleep(1)
+        # indications close together give one check
+        self.assertEqual(len(self.dev.requests(SVC_WDS, WDS_GET_CURRENT_SETTINGS)), before + 1)
+        status = self.call("status")
+        self.assertEqual((status["session"], status["ipv4"]["address"]), (1, "192.0.2.20"))
+        self.assertEqual(len(self.session_events()), 1)
+
+    def test_check_refused_starts_again(self):
+        # a modem that answers the check with an error has no session
+        self.go_live()
+        first = set(self.sessions())
+        self.dev.cmd(cmd="respond", service=SVC_WDS, message=WDS_GET_CURRENT_SETTINGS,
+                     result=1, error=0x0f, replace=True)
+        self.dev.cmd(cmd="indicate", service=SVC_NAS, message=NAS_SERVING_SYSTEM, tlvs=SERVING_SYSTEM)
+        wait_for(lambda: self.call("status")["last_error"] == "Failed to get the current settings",
+                 timeout=10, what="the failed check")
+        self.new_settings()
+        wait_for(lambda: self.sessions() and set(self.sessions()) != first, timeout=20,
+                 what="a new session")
+        self.assertEqual(self.wait_address("198.51.100.40", timeout=20)["session"], 2)
+
+    def test_check_without_answer_keeps_the_session(self):
+        self.go_live()
+        self.dev.cmd(cmd="drop", service=SVC_WDS, message=WDS_GET_CURRENT_SETTINGS)
+        self.dev.cmd(cmd="indicate", service=SVC_NAS, message=NAS_SERVING_SYSTEM, tlvs=SERVING_SYSTEM)
+        wait_for(lambda: "no answer to get current settings" in self.env.uqmid_output(),
+                 timeout=30, what="the request timing out")
+        status = self.call("status")
+        self.assertEqual((status["state"], status["connected"], status["session"]), ("live", True, 1))
+
+
+class DownThenUp(SessionBase):
+    """ifup on a live interface: netifd runs the teardown (down) and the
+    setup (up) right after it. Until the modem answered the stop, status
+    must not say live, or the setup takes the old session (hardware test of
+    2026-12-12: wwan_4 got no address)."""
+
+    def test_status_is_not_live_until_stopped(self):
+        self.call("configure", {"apn": "internet.example"})
+        self.call("up")
+        self.wait_state("LIVE", timeout=20)
+        # the modem does not answer the stop
+        self.dev.cmd(cmd="drop", service=SVC_WDS, message=WDS_STOP_NETWORK)
+        self.call("down")
+        status = self.call("status")
+        self.assertEqual(status["state"], "stop_iface")
+        self.assertFalse(status["connected"])
+        self.assertNotIn("ipv4", status)
+        # the stop is taken as done after 10 seconds
+        self.wait_state("REGISTERED", timeout=20)
+
+    def test_up_right_after_down_gets_a_new_session(self):
+        self.call("configure", {"apn": "internet.example"})
+        self.call("up")
+        self.wait_state("LIVE", timeout=20)
+        wait_for(lambda: self.call("status")["connected"], what="connected")
+        first = set(self.sessions())
+        self.dev.cmd(cmd="delay", ms=300)
+        self.call("down")
+        self.call("up")
+        # live here was the old session: a setup that waits for live took
+        # it while it was being stopped
+        self.assertNotEqual(self.call("status")["state"], "live")
+        status = wait_for(lambda: self.call("status")["connected"] and self.call("status"),
+                          timeout=20, what="the new session")
+        self.assertEqual(status["session"], 2)
+        self.assertTrue(self.sessions() and not set(self.sessions()) & first, self.sessions())
 
 
 SIM_EVENT = MODEM + ".sim"
