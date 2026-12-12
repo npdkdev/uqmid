@@ -48,12 +48,34 @@ enum {
 	__SUB_MAX,
 };
 
+/* the threshold kinds of a signal subscription: the ubus argument, the TLV
+ * of "config signal info", its element size, the range in the argument's
+ * unit, and the factor to the TLV's unit (SNR goes in 0.1 dB) */
+enum {
+	KIND_RSSI,
+	KIND_RSRP,
+	KIND_SNR,
+	__KIND_MAX,
+};
+
+static const struct {
+	int arg;
+	uint8_t tlv;
+	uint8_t size;
+	int16_t min, max;
+	int16_t scale;
+} kinds[__KIND_MAX] = {
+	[KIND_RSSI] = { EVENTS_ARG_THRESHOLDS, 0x10, 1, -128, 127, 1 },
+	[KIND_RSRP] = { EVENTS_ARG_RSRP_THRESHOLDS, 0x16, 2, -140, -44, 1 },
+	[KIND_SNR] = { EVENTS_ARG_SNR_THRESHOLDS, 0x13, 2, -20, 30, 10 },
+};
+
 /* one subscribe call */
 struct events_sub {
 	struct list_head list;
 	uint8_t event;
-	uint8_t n;
-	int8_t thresholds[MAX_THRESHOLDS];
+	uint8_t n[__KIND_MAX];
+	int16_t thresholds[__KIND_MAX][MAX_THRESHOLDS];
 };
 
 struct events_modem {
@@ -70,6 +92,8 @@ static struct blob_buf evb;
 const struct blobmsg_policy uqmid_events_policy[__EVENTS_ARG_MAX] = {
 	[EVENTS_ARG_EVENT] = { .name = "event", .type = BLOBMSG_TYPE_STRING },
 	[EVENTS_ARG_THRESHOLDS] = { .name = "thresholds", .type = BLOBMSG_TYPE_ARRAY },
+	[EVENTS_ARG_RSRP_THRESHOLDS] = { .name = "rsrp_thresholds", .type = BLOBMSG_TYPE_ARRAY },
+	[EVENTS_ARG_SNR_THRESHOLDS] = { .name = "snr_thresholds", .type = BLOBMSG_TYPE_ARRAY },
 };
 
 /* the event names of docs/ubus-api.md: the subscriptions first, then the
@@ -252,8 +276,9 @@ static void nas_register(struct modem *modem, struct qmi_service *nas, bool sign
 		uqmi_service_register_indication(nas, QMI_NAS_IND_SIGNAL_INFO, signal_ind_cb, modem);
 }
 
-/* the union of the thresholds of every signal subscription, sorted */
-static unsigned int thresholds_union(struct events_modem *em, int8_t *out)
+/* the union of the thresholds of one kind over every signal
+ * subscription, sorted; MAX_THRESHOLDS + 1 when it would not fit */
+static unsigned int thresholds_union(struct events_modem *em, int kind, int16_t *out)
 {
 	struct events_sub *sub;
 	unsigned int n = 0, i, j;
@@ -261,15 +286,17 @@ static unsigned int thresholds_union(struct events_modem *em, int8_t *out)
 	list_for_each_entry(sub, &em->subs, list) {
 		if (sub->event != SUB_SIGNAL)
 			continue;
-		for (i = 0; i < sub->n; i++) {
-			for (j = 0; j < n && out[j] < sub->thresholds[i]; j++)
+		for (i = 0; i < sub->n[kind]; i++) {
+			int16_t v = sub->thresholds[kind][i];
+
+			for (j = 0; j < n && out[j] < v; j++)
 				;
-			if (j < n && out[j] == sub->thresholds[i])
+			if (j < n && out[j] == v)
 				continue;
 			if (n == MAX_THRESHOLDS)
 				return MAX_THRESHOLDS + 1;
-			memmove(out + j + 1, out + j, n - j);
-			out[j] = sub->thresholds[i];
+			memmove(out + j + 1, out + j, (n - j) * sizeof(*out));
+			out[j] = v;
 			n++;
 		}
 	}
@@ -277,24 +304,54 @@ static unsigned int thresholds_union(struct events_modem *em, int8_t *out)
 	return n;
 }
 
-/* "config signal info" with the RSSI thresholds (TLV 0x10: count u8, then
- * one int8 per value), built by hand: the generated encoder takes 1 KB */
+static bool unions_fit(struct events_modem *em)
+{
+	int16_t tmp[MAX_THRESHOLDS + 1];
+	int k;
+
+	for (k = 0; k < __KIND_MAX; k++)
+		if (thresholds_union(em, k, tmp) > MAX_THRESHOLDS)
+			return false;
+	return true;
+}
+
+/* "config signal info" with the thresholds of each kind that has any (a
+ * TLV per kind: count u8, then the values, little endian), built by hand:
+ * the generated encoder takes 1 KB */
 static void nas_thresholds(struct modem *modem, struct qmi_service *nas, struct events_modem *em)
 {
-	int8_t tlv[MAX_THRESHOLDS + 2];
-	struct qmi_msg *msg;
+	uint8_t tlv[1 + MAX_THRESHOLDS * 2];
+	int16_t values[MAX_THRESHOLDS + 1];
+	struct qmi_msg *msg = NULL;
+	unsigned int n, i;
+	int k;
 
-	tlv[0] = thresholds_union(em, tlv + 1);
-	if (!tlv[0])
-		return;
+	for (k = 0; k < __KIND_MAX; k++) {
+		n = thresholds_union(em, k, values);
+		if (!n || n > MAX_THRESHOLDS)
+			continue;
+		if (!msg) {
+			msg = new_msg(nas);
+			if (!msg)
+				return;
+			qmi_init_request_message(msg, QMI_SERVICE_NAS);
+			msg->svc.message = cpu_to_le16(QMI_NAS_CONFIG_SIGNAL_INFO);
+		}
+		tlv[0] = n;
+		for (i = 0; i < n; i++) {
+			int16_t v = values[i] * kinds[k].scale;
 
-	msg = new_msg(nas);
-	if (msg) {
-		qmi_init_request_message(msg, QMI_SERVICE_NAS);
-		msg->svc.message = cpu_to_le16(QMI_NAS_CONFIG_SIGNAL_INFO);
-		tlv_new(msg, 0x10, tlv[0] + 1, tlv);
+			if (kinds[k].size == 1) {
+				tlv[1 + i] = (uint8_t) (int8_t) v;
+			} else {
+				tlv[1 + 2 * i] = (uint16_t) v & 0xff;
+				tlv[2 + 2 * i] = (uint16_t) v >> 8;
+			}
+		}
+		tlv_new(msg, kinds[k].tlv, 1 + n * kinds[k].size, tlv);
 	}
-	send_request(modem, nas, msg, request_answer_cb);
+	if (msg)
+		send_request(modem, nas, msg, request_answer_cb);
 }
 
 static void wms_report(struct modem *modem, struct events_modem *em)
@@ -398,7 +455,7 @@ static int parse_args(struct ubus_context *ctx, struct ubus_request_data *req, s
 	struct blob_attr *tb[__EVENTS_ARG_MAX], *cur;
 	unsigned int i;
 	size_t rem;
-	int8_t sorted[MAX_THRESHOLDS + 1];
+	int k;
 
 	blobmsg_parse(uqmid_events_policy, __EVENTS_ARG_MAX, tb, blob_data(msg), blob_len(msg));
 
@@ -409,31 +466,35 @@ static int parse_args(struct ubus_context *ctx, struct ubus_request_data *req, s
 		return reply_error(ctx, req, -UBUS_STATUS_INVALID_ARGUMENT, "Unknown event");
 
 	sub->event = i;
-	*has_thresholds = tb[EVENTS_ARG_THRESHOLDS];
-	if (!tb[EVENTS_ARG_THRESHOLDS])
-		return i;
-	if (i != SUB_SIGNAL)
-		goto invalid;
+	*has_thresholds = false;
+	for (k = 0; k < __KIND_MAX; k++) {
+		int16_t *sorted = sub->thresholds[k];
 
-	/* sorted, without repeats, so equal lists compare equal */
-	blobmsg_for_each_attr(cur, tb[EVENTS_ARG_THRESHOLDS], rem) {
-		int32_t v;
-		unsigned int j;
-
-		if (blobmsg_type(cur) != BLOBMSG_TYPE_INT32)
-			goto invalid;
-		v = (int32_t) blobmsg_get_u32(cur);
-		if (v < -128 || v > 127 || sub->n == MAX_THRESHOLDS)
-			goto invalid;
-		for (j = 0; j < sub->n && sorted[j] < v; j++)
-			;
-		if (j < sub->n && sorted[j] == v)
+		if (!tb[kinds[k].arg])
 			continue;
-		memmove(sorted + j + 1, sorted + j, sub->n - j);
-		sorted[j] = v;
-		sub->n++;
+		if (i != SUB_SIGNAL)
+			goto invalid;
+		*has_thresholds = true;
+
+		/* sorted, without repeats, so equal lists compare equal */
+		blobmsg_for_each_attr(cur, tb[kinds[k].arg], rem) {
+			int32_t v;
+			unsigned int j;
+
+			if (blobmsg_type(cur) != BLOBMSG_TYPE_INT32)
+				goto invalid;
+			v = (int32_t) blobmsg_get_u32(cur);
+			if (v < kinds[k].min || v > kinds[k].max || sub->n[k] == MAX_THRESHOLDS)
+				goto invalid;
+			for (j = 0; j < sub->n[k] && sorted[j] < v; j++)
+				;
+			if (j < sub->n[k] && sorted[j] == v)
+				continue;
+			memmove(sorted + j + 1, sorted + j, (sub->n[k] - j) * sizeof(*sorted));
+			sorted[j] = v;
+			sub->n[k]++;
+		}
 	}
-	memcpy(sub->thresholds, sorted, sub->n);
 	return i;
 
 invalid:
@@ -446,7 +507,6 @@ int uqmid_events_subscribe(struct ubus_context *ctx, struct ubus_object *obj, st
 	struct modem *modem = container_of(obj, struct modem, ubus);
 	struct events_sub tmp = {}, *sub;
 	struct events_modem *em;
-	int8_t thresholds[MAX_THRESHOLDS + 1];
 	bool has_thresholds;
 	int event = parse_args(ctx, req, msg, &tmp, &has_thresholds);
 
@@ -461,7 +521,7 @@ int uqmid_events_subscribe(struct ubus_context *ctx, struct ubus_object *obj, st
 	if (!sub)
 		return UBUS_STATUS_UNKNOWN_ERROR;
 	list_add(&sub->list, &em->subs);
-	if (event == SUB_SIGNAL && thresholds_union(em, thresholds) > MAX_THRESHOLDS) {
+	if (event == SUB_SIGNAL && !unions_fit(em)) {
 		list_del(&sub->list);
 		talloc_free(sub);
 		return reply_error(ctx, req, UBUS_STATUS_INVALID_ARGUMENT, "Invalid argument");
@@ -492,7 +552,8 @@ int uqmid_events_unsubscribe(struct ubus_context *ctx, struct ubus_object *obj, 
 		list_for_each_entry(sub, &em->subs, list) {
 			if (sub->event != event)
 				continue;
-			if (has_thresholds && (sub->n != tmp.n || memcmp(sub->thresholds, tmp.thresholds, tmp.n)))
+			if (has_thresholds && (memcmp(sub->n, tmp.n, sizeof(tmp.n)) ||
+					       memcmp(sub->thresholds, tmp.thresholds, sizeof(tmp.thresholds))))
 				continue;
 
 			list_del(&sub->list);

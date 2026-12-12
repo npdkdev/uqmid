@@ -739,7 +739,9 @@ methods rely on. uqmi sent such messages on a client of its own (see
 ### `subscribe_indications`, `unsubscribe_indications`
 
 Arguments: `event` (one of the event names in "Events"), and for `signal`
-also `thresholds` (array of RSSI values in dBm, -128 to 127, at most 16).
+optionally `thresholds` (RSSI in dBm, -128 to 127), `rsrp_thresholds` (LTE
+RSRP in dBm, -140 to -44) and `snr_thresholds` (LTE SNR in dB, -20 to 30),
+each an array of at most 16 integers.
 Turns the matching indications on in the modem, so the event is sent, and
 off again when the last subscriber leaves.
 
@@ -756,10 +758,15 @@ refuses the indications sends no event, and uqmid logs it.
   latest subscription of that event with the same thresholds (in any
   order), or, without `thresholds`, the latest of that event.
 - `signal`: the modem reports at its own discretion when no subscription
-  gives thresholds; otherwise uqmid configures the union of the thresholds
-  of all `signal` subscriptions ("config signal info", RSSI), and reports
-  each crossing. A subscription that would bring the union beyond 16
-  values is refused.
+  gives thresholds; otherwise uqmid configures, per kind, the union of the
+  thresholds of all `signal` subscriptions ("config signal info": RSSI in
+  TLV 0x10, RSRP in TLV 0x16, SNR in 0.1 dB in TLV 0x13), and the modem
+  reports each crossing of any of them. A subscription that would bring a
+  union beyond 16 values is refused. Some modems report nothing without
+  thresholds (the Dell DW5821E does); RSRP and SNR thresholds follow LTE
+  changes that leave the RSSI where it was.
+  `unsubscribe_indications` with thresholds matches a subscription with
+  the same lists of every kind.
 - `sms_new`: WMS "set event report" with the new message indicator.
 - `state`, `sim`, `serving_system`, `packet_service` are always sent:
   subscribing to them succeeds and changes nothing, and unsubscribing
