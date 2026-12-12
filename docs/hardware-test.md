@@ -599,3 +599,30 @@ Install the 2026.12.12 packages (with `/lib/netifd/uqmid-watch.sh`), bring
    stop`, since qmicli opens the device; start it again after). The date
    and time are UTC; `timezone_offset` is in minutes (420 for UTC+7). Note
    whether the modem sends `3gpp` at all.
+
+## Fixes of the 2026-12-12 dual-stack test: `ipv6-prefix-session`
+
+On the DW5821E with release 2026.12.12, a dual-stack session restarted
+`wwan` every 10 to 30 seconds: every WDS "get current settings" answer gave
+the IPv6 session the same /64 with a new interface identifier and gateway,
+and uqmid counted each as a new session (`session` went from 1 to 17 in 6
+minutes, `ifstatus wwan_4` uptime never passed 13 seconds). From release
+2026.12.13 only a new IPv6 prefix or prefix length is a new session.
+Install the 2026.12.13 packages, set `option pdptype 'ipv4v6'` on `wwan`
+with an APN that gives IPv6, `ifup wwan`, and keep `logread -f` open.
+
+1. **Dual-stack session stays**: once `wwan_4` has its address, note
+   `ubus call uqmid.modem.wwan status` (`session`, `ipv6.address`) and the
+   `uptime` of `ifstatus wwan_4`. Watch both for 3 minutes, for example
+   `for i in $(seq 18); do ubus call uqmid.modem.wwan status | jsonfilter
+   -e @.session -e @.ipv6.address; ifstatus wwan_4 | jsonfilter -e
+   @.uptime; sleep 10; done`. Neither may reset: `session` stays the same,
+   the `wwan_4` uptime grows to about 180 seconds, `ipv6.address` stays
+   the same, and the log has no `the modem changed the session settings`
+   line and no netifd restart of `wwan`. `ip -6 addr show dev wwan0`
+   keeps the same address, and `ping -c 3 -I wwan0 1.1.1.1` and `ping -6
+   -c 3 openwrt.org` work at the end.
+2. **What the modem gives**: during step 1, `uqmi -s -d /dev/cdc-wdm0
+   --set-ip-family ipv6 --get-current-settings` a few times. Note whether
+   the IPv6 address and gateway change between calls while `status` keeps
+   the first ones.

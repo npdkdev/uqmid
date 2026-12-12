@@ -307,7 +307,11 @@ uqmid reads the current settings again 3 seconds after a NAS serving
 system indication or a WDS packet service "connected" indication, and every
 30 seconds, and a new address, prefix, gateway or DNS server is a new
 session (logged as `the modem changed the session settings`; the `session`
-event is sent). A session number other than the one handed to netifd means
+event is sent). For IPv6 only a new prefix (the address masked to its
+prefix length) or prefix length is a new session: some modems (DW5821E)
+answer with the same /64 and a new interface identifier and gateway every
+time. While the prefix stays, `status` keeps the IPv6 address, gateway and
+DNS of the session's start, as handed to netifd. A session number other than the one handed to netifd means
 the interface needs the new settings; the protocol handler restarts it
 (docs/proto.md). A modem that answers this check with an error has no
 session: uqmid starts one again (`last_error` `"Failed to get the current
