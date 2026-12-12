@@ -1000,6 +1000,19 @@ static void nas_serving_system_ind_cb(struct qmi_service *service, struct qmi_ms
 
 	if (modem->fi->state == MODEM_ST_NETSEARCH && state >= 0)
 		nas_registration_state(modem, state);
+	if (state >= 0 && state != QMI_NAS_REGISTRATION_STATE_REGISTERED)
+		modem->service_lost = true;
+	/* back in coverage (or the radio back on) while a reconnect waits for
+	 * its backoff: start now, the wait was for the network, which is back */
+	if (state == QMI_NAS_REGISTRATION_STATE_REGISTERED && modem->service_lost &&
+	    modem->fi->state == MODEM_ST_REGISTERED && modem->reconnect_pending && modem->want_up) {
+		modem_log(modem, LOGL_INFO, "Registered again, reconnecting now");
+		modem->service_lost = false;
+		modem->backoff = 0;
+		modem->reconnect_pending = false;
+		osmo_fsm_inst_state_chg(modem->fi, MODEM_ST_START_IFACE, 0, 0);
+		return;
+	}
 	/* a new radio or network can come with a new session (bug 1 of the
 	 * first hardware test: a mode change gave a new address) */
 	if (modem->fi->state == MODEM_ST_LIVE)
@@ -1633,6 +1646,7 @@ static void modem_st_live_onenter(struct osmo_fsm_inst *fi, uint32_t old_state)
 	struct modem *modem = fi->priv;
 
 	modem->backoff = 0;
+	modem->service_lost = false;
 	modem->session_start = time(NULL);
 	modem->session_ready = false;
 	modem->settings_changed = false;

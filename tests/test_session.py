@@ -698,5 +698,62 @@ class SimRemoved(SimAbsent):
         self.wait_sim("ready")
 
 
+# not registered, CS and PS detached, 3GPP, no radio: the radio is off or
+# out of coverage
+NOT_REGISTERED = [[0x01, "0002020100"]]
+
+
+class SessionCoverageBack(SessionChange):
+    """Hardware test of 2026-12-12: the radio was off for 20 s. uqmid
+    retried with a growing backoff; the radio came back at 15:30:26 and the
+    next try was at 15:30:38. A reconnect that waits starts at once when
+    the modem registers again after it said it was not registered."""
+
+    def radio(self, value):
+        self.call("dms_set_operating_mode", {"value": value})
+
+    def serving(self, tlvs):
+        self.dev.cmd(cmd="indicate", service=SVC_NAS, message=NAS_SERVING_SYSTEM, tlvs=tlvs)
+
+    def test_registered_again_reconnects_at_once(self):
+        self.go_live()
+        self.radio("low_power")
+        self.serving(NOT_REGISTERED)
+        wait_for(lambda: "Reconnecting in 8 seconds" in self.env.uqmid_output(), timeout=20,
+                 what="a backoff of 8 s")
+        self.radio("online")
+        start = time.monotonic()
+        self.serving(SERVING_SYSTEM)
+        self.wait_state("LIVE", timeout=5)
+        self.assertLess(time.monotonic() - start, 3)
+        self.assertIn("Registered again, reconnecting now", self.env.uqmid_output())
+
+    def test_backoff_starts_over_after_coverage_is_back(self):
+        self.go_live()
+        self.radio("low_power")
+        self.serving(NOT_REGISTERED)
+        wait_for(lambda: "Reconnecting in 4 seconds" in self.env.uqmid_output(), timeout=15,
+                 what="a backoff of 4 s")
+        self.radio("online")
+        self.serving(SERVING_SYSTEM)
+        self.wait_state("LIVE", timeout=5)
+        out = len(self.env.uqmid_output())
+        self.radio("low_power")
+        wait_for(lambda: "Reconnecting in 1 seconds" in self.env.uqmid_output()[out:], timeout=10,
+                 what="the backoff starting at 1 s again")
+
+    def test_registered_without_loss_keeps_backoff(self):
+        # the network refuses the call while the modem stays registered:
+        # a registered indication does not cut the backoff short
+        self.go_live()
+        self.radio("low_power")
+        wait_for(lambda: "Reconnecting in 2 seconds" in self.env.uqmid_output(), timeout=10,
+                 what="a backoff of 2 s")
+        self.serving(SERVING_SYSTEM)
+        wait_for(lambda: "Reconnecting in 4 seconds" in self.env.uqmid_output(), timeout=10,
+                 what="a backoff of 4 s")
+        self.assertNotIn("Registered again", self.env.uqmid_output())
+
+
 if __name__ == "__main__":
     unittest.main()

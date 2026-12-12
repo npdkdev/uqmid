@@ -180,6 +180,9 @@ struct modem {
 	unsigned int backoff;
 	/* a reconnect timer runs in REGISTERED */
 	bool reconnect_pending;
+	/* the modem said it is not registered since the last session: when
+	 * it registers again, a waiting reconnect starts at once */
+	bool service_lost;
 	/* seconds NETSEARCH has polled while up asked, for config.timeout */
 	uint32_t netsearch_waited;
 
