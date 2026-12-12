@@ -509,6 +509,28 @@ and the default logging test).
 The 8 KB more memory is not the line buffer of stdout (the same with it
 off); the larger binary moves the data over one more page.
 
+## IPv6 session check (2026-12-12, `ipv6-prefix-session`)
+
+On the owner's router (DW5821E, ImmortalWrt 25.12.2, release 2026.12.12)
+a dual-stack session restarted `wwan` every 10 to 30 seconds: the modem
+answers every WDS "get current settings" with the same IPv6 /64 and a new
+interface identifier and gateway, and the 30-second check counted each
+answer as a new session (`session` 1 to 17 in 6 minutes). Now an IPv6
+session has changed only when its prefix (the address masked to the prefix
+length) or prefix length changed; while the prefix stays, the bearer keeps
+the address, gateway and DNS of the session's start, so `status` and the
+address on `wwan0` stay the same. IPv4 is compared as before.
+
+The fake device now runs a sequence of replies per IP family: before, the
+IPv6 "get current settings" fixture was used up by the first check and
+every later IPv6 check got the IPv4 reply, which hid this case.
+
+Tests: `test_session.IPv6SessionChange` (new interface identifiers and
+gateways keep the session; a new prefix after them is one new session).
+Both fail on the 2026.12.12 code. 793 tests run, 793 pass
+(`UQMID_REQUIRE_ALL=1`). Router case: "Fixes of the 2026-12-12 dual-stack
+test" in `docs/hardware-test.md`. Version 2026.12.13.
+
 ## What phases 3 to 6 needed
 
 - Phase 3: `uqmi` built as a ubus client of uqmid (no `uqmi/dev.c`), the

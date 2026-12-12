@@ -1444,9 +1444,33 @@ static int netmask_to_prefix(uint32_t mask)
 	return prefix;
 }
 
-/* the settings that netifd uses: a change of these is a new session for it */
-static bool bearer_settings_differ(const struct modem_bearer *a, const struct modem_bearer *b)
+/* the IPv6 prefix of two addresses, masked to prefix_length bits, is the same */
+static bool ipv6_prefix_equal(const struct sockaddr_storage *a, const struct sockaddr_storage *b,
+			      unsigned int prefix_length)
 {
+	const uint8_t *pa = ((const struct sockaddr_in6 *)a)->sin6_addr.s6_addr;
+	const uint8_t *pb = ((const struct sockaddr_in6 *)b)->sin6_addr.s6_addr;
+	unsigned int bytes, bits;
+
+	if (prefix_length > 128)
+		prefix_length = 128;
+	bytes = prefix_length / 8;
+	bits = prefix_length % 8;
+	if (memcmp(pa, pb, bytes))
+		return false;
+	return !bits || !((pa[bytes] ^ pb[bytes]) & (0xff << (8 - bits)));
+}
+
+/* the settings that netifd uses: a change of these is a new session for it.
+ * IPv6: only the prefix and its length. Some modems (DW5821E) give the same
+ * prefix with a new interface identifier and gateway in every answer;
+ * netifd keeps the address of the session's start. */
+static bool bearer_settings_differ(int idx, const struct modem_bearer *a, const struct modem_bearer *b)
+{
+	if (idx == MODEM_BEARER_IPV6)
+		return a->addr.ss_family != b->addr.ss_family || a->prefix != b->prefix ||
+		       !ipv6_prefix_equal(&a->addr, &b->addr, a->prefix);
+
 	return memcmp(&a->addr, &b->addr, sizeof(a->addr)) || a->prefix != b->prefix ||
 	       memcmp(&a->gateway, &b->gateway, sizeof(a->gateway)) ||
 	       memcmp(&a->dns1, &b->dns1, sizeof(a->dns1)) || memcmp(&a->dns2, &b->dns2, sizeof(a->dns2));
@@ -1551,12 +1575,18 @@ static void wds_get_current_settings_cb(struct qmi_service *service, struct qmi_
 	if (!bearer->addr.ss_family) {
 		modem_log(modem, LOGL_INFO, "%s: got the current settings, address %s", bearer_name(idx),
 			  bearer_addr_str(&now, new_buf, sizeof(new_buf)));
-	} else if (bearer_settings_differ(bearer, &now)) {
+	} else if (bearer_settings_differ(idx, bearer, &now)) {
 		/* the modem set the session up again on its own */
 		modem_log(modem, LOGL_NOTICE, "%s: the modem changed the session settings, address %s -> %s",
 			  bearer_name(idx), bearer_addr_str(bearer, old_buf, sizeof(old_buf)),
 			  bearer_addr_str(&now, new_buf, sizeof(new_buf)));
 		modem->settings_changed = true;
+	} else if (idx == MODEM_BEARER_IPV6) {
+		/* same prefix: keep the address, gateway and DNS of the
+		 * session's start, as on the interface */
+		bearer->mtu = now.mtu;
+		modem_settings_answered(modem);
+		return;
 	}
 
 	bearer->addr = now.addr;

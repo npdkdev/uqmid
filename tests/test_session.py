@@ -9,6 +9,7 @@ in fixtures/default-modem.json.
 Tested against the fake device only.
 """
 
+import ipaddress
 import os
 import time
 import unittest
@@ -394,6 +395,95 @@ class SessionChange(SessionBase):
                  timeout=30, what="the request timing out")
         status = self.call("status")
         self.assertEqual((status["state"], status["connected"], status["session"]), ("live", True, 1))
+
+
+def ipv6_settings(address, gateway, prefix=64):
+    """IPv6 get current settings TLVs as in the fixture: address and
+    gateway with their prefix length, the fixture's DNS, MTU and family"""
+    def addr(a):
+        return ipaddress.IPv6Address(a).packed.hex() + "%02x" % prefix
+    return [[37, addr(address)], [38, addr(gateway)], [39, "20010db8000000000000000000000053"],
+            [41, "dc050000"], [43, "06"]]
+
+
+class IPv6SessionChange(SessionBase):
+    """The DW5821E gives the IPv6 session the same /64 with a new interface
+    identifier and a new gateway in every get current settings answer
+    (hardware test of 2026-12-12, release 2026.12.12: wwan restarted every
+    10 to 30 seconds). Only a new prefix or prefix length is a new IPv6
+    session; the address of the session's start stays in status."""
+
+    FIRST = {"address": "2001:db8:1::20", "prefix": 64, "gateway": "2001:db8:1::1",
+             "dns": ["2001:db8::53"], "mtu": 1500}
+
+    def go_live(self):
+        self.call("configure", {"apn": "internet.example", "pdptype": "ipv4v6"})
+        self.call("up")
+        self.wait_state("LIVE", timeout=20)
+        status = wait_for(lambda: self.call("status")["connected"] and "ipv6" in self.call("status")
+                          and self.call("status"), what="both families in status")
+        self.assertEqual((status["session"], status["ipv6"]), (1, self.FIRST))
+        # from now on the IPv4 answer stays and IPv6 answers come in order
+        self.dev.cmd(cmd="respond", service=SVC_WDS, message=WDS_GET_CURRENT_SETTINGS,
+                     tlvs=ipv4_settings("140200c0", "150200c0"), replace=True)
+
+    def answer_ipv6(self, address, gateway, prefix=64):
+        self.dev.cmd(cmd="respond", service=SVC_WDS, message=WDS_GET_CURRENT_SETTINGS,
+                     tlvs=ipv6_settings(address, gateway, prefix), ip_family=6)
+
+    def check(self):
+        """one session check, both families answered"""
+        before = len(self.dev.requests(SVC_WDS, WDS_GET_CURRENT_SETTINGS))
+        self.dev.cmd(cmd="indicate", service=SVC_NAS, message=NAS_SERVING_SYSTEM, tlvs=SERVING_SYSTEM)
+        wait_for(lambda: len(self.dev.requests(SVC_WDS, WDS_GET_CURRENT_SETTINGS)) >= before + 2,
+                 timeout=10, what="a session check")
+        time.sleep(0.5)
+
+    def new_identifiers(self, n=3, then=None):
+        """n answers with the same 2001:db8:1::/64, a new interface
+        identifier and gateway each time, then the answer then (address,
+        gateway) if given; one check for each (the last answer stays)"""
+        answers = [("2001:db8:1::a%d:%x" % (i, 0x1000 + i), "fe80::%x" % (0xb0 + i)) for i in range(n)]
+        if then:
+            answers.append(then)
+        for address, gateway in answers:
+            self.answer_ipv6(address, gateway)
+        for _ in answers:
+            self.check()
+
+    def session_events(self):
+        return [d for _, d in self.log.events(SESSION_EVENT)]
+
+    def test_new_interface_identifier_keeps_the_session(self):
+        self.go_live()
+        self.new_identifiers()
+        self.assertNotIn("changed the session settings", self.env.uqmid_output())
+        status = self.call("status")
+        self.assertEqual((status["state"], status["connected"], status["session"]), ("live", True, 1))
+        self.assertEqual(status["ipv6"], self.FIRST)
+        self.assertEqual(status["ipv4"]["address"], "192.0.2.20")
+        self.assertEqual(len(self.session_events()), 1)
+        self.assertEqual(self.dev.requests(SVC_WDS, WDS_STOP_NETWORK), [])
+
+    def test_new_prefix_is_a_new_session(self):
+        self.go_live()
+        self.new_identifiers(2, then=("2001:db8:2::20", "2001:db8:2::1"))
+        status = wait_for(lambda: self.call("status").get("ipv6", {}).get("address") == "2001:db8:2::20"
+                          and self.call("status"), timeout=10, what="the new prefix in status")
+        # the new interface identifiers before were no new sessions
+        self.assertEqual(status["session"], 2)
+        self.assertEqual(status["ipv6"], {"address": "2001:db8:2::20", "prefix": 64,
+                                          "gateway": "2001:db8:2::1", "dns": ["2001:db8::53"],
+                                          "mtu": 1500})
+        self.assertEqual(status["ipv4"]["address"], "192.0.2.20")
+        wait_for(lambda: len(self.session_events()) == 2, what="second session event")
+        self.assertEqual(self.session_events()[1], {"name": "modem0", "session": 2, "reason": "changed"})
+        self.assertIn("IPv6: the modem changed the session settings, address 2001:db8:1::20 -> 2001:db8:2::20",
+                      self.env.uqmid_output())
+        self.assertEqual(self.env.uqmid_output().count("changed the session settings"), 1)
+        # the same new prefix again is the same session
+        self.check()
+        self.assertEqual(self.call("status")["session"], 2)
 
 
 class DownThenUp(SessionBase):

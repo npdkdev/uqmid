@@ -21,7 +21,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=uqmid
-PKG_VERSION:=2026.12.12
+PKG_VERSION:=2026.12.13
 PKG_RELEASE:=1
 
 PKG_LICENSE:=GPL-2.0-or-later

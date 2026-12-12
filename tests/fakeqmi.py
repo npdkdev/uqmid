@@ -187,7 +187,8 @@ def to_int(v):
 
 class Fixtures:
     """Replies keyed by (service, message). A list of replies for the same key
-    is consumed in order; the last one stays."""
+    is consumed in order; the last one stays. Replies with "ip_family" are a
+    sequence of their own for that family."""
 
     def __init__(self):
         self.replies = {}
@@ -226,8 +227,10 @@ class Fixtures:
         if not candidates:
             return None
         reply = candidates[0]
-        # consume sequenced replies, keep the last
-        if len(replies) > 1 and reply is not replies[-1]:
+        # consume sequenced replies, keep the last; a sequence is per IP
+        # family, so an IPv6 sequence does not use up the IPv4 reply
+        later = replies[replies.index(reply) + 1:]
+        if any(r.get("ip_family") == reply.get("ip_family") for r in later):
             replies.remove(reply)
         return reply
 
