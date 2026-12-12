@@ -1706,14 +1706,30 @@ static int modem_fsm_timer_cb(struct osmo_fsm_inst *fi)
 	struct qmi_service *service;
 
 	switch (fi->state) {
-	case MODEM_ST_GONE:
+	case MODEM_ST_GONE: {
+		char driver[64];
+
+		/* back as another kind of node (the modem moved to MBIM): QMI
+		 * requests there would starve the MBIM client, so stay gone
+		 * until it is a QMI node again */
+		if (!uqmid_modem_node_is_qmi(modem, driver, sizeof(driver))) {
+			if (!modem->gone_other_driver) {
+				modem_log(modem, LOGL_INFO, "Device is back with driver %s, not qmi_wwan: waiting",
+					  driver);
+				modem->gone_other_driver = true;
+			}
+			osmo_timer_schedule(&fi->timer, T_GONE_POLL_S, 0);
+			break;
+		}
 		if (uqmid_modem_open(modem)) {
 			osmo_timer_schedule(&fi->timer, T_GONE_POLL_S, 0);
 			break;
 		}
+		modem->gone_other_driver = false;
 		modem_log(modem, LOGL_INFO, "Device is back");
 		osmo_fsm_inst_state_chg(fi, MODEM_ST_RESYNC, T_SYNC_S, N_FAILURE);
 		break;
+	}
 	case MODEM_ST_UNRESPONSIVE:
 		osmo_fsm_inst_state_chg(fi, MODEM_ST_RESYNC, T_SYNC_S, N_FAILURE);
 		break;

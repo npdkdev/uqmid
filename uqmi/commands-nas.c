@@ -19,6 +19,7 @@
  * Boston, MA 02110-1301 USA.
  */
 
+#include <stdbool.h>
 #include "uqmi.h"
 #include "qmi-message.h"
 #include "commands.h"
@@ -1061,6 +1062,43 @@ cmd_nas_get_signal_info_prepare(struct qmi_dev *qmi, struct qmi_request *req, st
 	return QMI_CMD_REQUEST;
 }
 
+/* Whether s is well-formed UTF-8 (no overlong forms or surrogates). */
+static bool
+utf8_valid(const char *s)
+{
+	const unsigned char *p = (const unsigned char *)s;
+
+	while (*p) {
+		unsigned int c = *p, n, cp, i;
+
+		if (c < 0x80) {
+			p++;
+			continue;
+		} else if ((c & 0xe0) == 0xc0) {
+			n = 1;
+			cp = c & 0x1f;
+		} else if ((c & 0xf0) == 0xe0) {
+			n = 2;
+			cp = c & 0x0f;
+		} else if ((c & 0xf8) == 0xf0) {
+			n = 3;
+			cp = c & 0x07;
+		} else {
+			return false;
+		}
+		for (i = 1; i <= n; i++) {
+			if ((p[i] & 0xc0) != 0x80)
+				return false;
+			cp = (cp << 6) | (p[i] & 0x3f);
+		}
+		if ((n == 1 && cp < 0x80) || (n == 2 && cp < 0x800) || (n == 3 && cp < 0x10000) ||
+		    cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff))
+			return false;
+		p += n + 1;
+	}
+	return true;
+}
+
 static void
 cmd_nas_get_serving_system_cb(struct qmi_dev *qmi, struct qmi_request *req, struct qmi_msg *msg)
 {
@@ -1096,7 +1134,11 @@ cmd_nas_get_serving_system_cb(struct qmi_dev *qmi, struct qmi_request *req, stru
 	if (res.set.current_plmn) {
 		blobmsg_add_u32(&status, "plmn_mcc", res.data.current_plmn.mcc);
 		blobmsg_add_u32(&status, "plmn_mnc", res.data.current_plmn.mnc);
-		if (res.data.current_plmn.description)
+		/* the TLV names no coding: a description that is not UTF-8
+		 * (a UCS-2 or GSM 7-bit name) would make the output invalid
+		 * JSON, so it is left out (see docs/ubus-api.md) */
+		if (res.data.current_plmn.description &&
+		    utf8_valid(res.data.current_plmn.description))
 			blobmsg_add_string(&status, "plmn_description", res.data.current_plmn.description);
 	}
 

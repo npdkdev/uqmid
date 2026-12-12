@@ -574,3 +574,29 @@ it, waking on the event with a 60 s poll, udhcpc's signals, the netifd
 renew without udhcpc, the restart when DHCP keeps the old address and for
 DHCPv6). They need Linux and were written without a run; the cloud run is
 the first.
+
+## Router findings with OneManager (2026-12-12, `hwtest-round6`)
+
+From switching the DW5821E between QMI and MBIM and rebooting the M28C
+with OneManager on top of uqmid 2026.12.15:
+
+- A `gone` modem reopened `/dev/cdc-wdm0` as soon as it was back, also
+  after the modem moved to its MBIM USB configuration: uqmid's QMI
+  requests starved umbim ("mbim message timeout") and MBIM never came up.
+  uqmid now reopens only a node bound to `qmi_wwan` (sysfs
+  `class/usbmisc/<node>/device/driver`; `UQMID_SYSFS` points the tests at a
+  fake tree; a node without that entry counts as QMI, as before).
+- `plmn_description` with undecoded UCS-2 bytes made invalid JSON: left out
+  when it is not UTF-8 (docs/ubus-api.md).
+- At router boot `uqmid.sh` gave up after 40 s ("No session after 40
+  seconds") while the modem still booted, and restarted the interface once;
+  the session came 4 s later. Seconds in `resync`/`unresponsive` (up to
+  `UQMID_BOOT_GRACE`, 90) no longer count against the limit.
+- Kept as uqmi prints them, on purpose (golden tests): the unnamed cell
+  tables of `nas_get_cell_location_info` and the unnamed number of
+  `dms_get_msisdn`.
+- A hung QMI side: after a failed MBIM switch the DW5821E's QMI stayed dead
+  through USB configuration resets and a uqmid restart; only a power cycle
+  of the modem brought it back. uqmid cannot do that: it loops between
+  `resync` and `unresponsive`. Recovering the modem (USB reset, then power
+  cycle) is the caller's job, as OneManager does.

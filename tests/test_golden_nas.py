@@ -542,6 +542,20 @@ class Nas(GoldenTestCase):
             self.respond(SERVING_SYSTEM, tlvs)
             self.both("--get-serving-system", "nas_get_serving_system")
 
+    def test_get_serving_system_undecoded_description(self):
+        # a name in UCS-2 or GSM 7-bit (no coding in this TLV) is not UTF-8:
+        # left out, so the reply stays valid JSON (uqmi prints the raw bytes)
+        tlv = [0x12, h("<HHB", 510, 11, 8) + bytes.fromhex("5826289f4fe2b061").hex()]
+        self.respond(SERVING_SYSTEM, [serving(1, (RADIO_LTE,)), tlv])
+        rc, reply = self.uqmid_only("nas_get_serving_system")
+        self.assertEqual(rc, 0)
+        self.assertNotIn("plmn_description", reply)
+        self.assertEqual((reply["plmn_mcc"], reply["plmn_mnc"]), (510, 11))
+        # UTF-8 names stay as they are
+        self.respond(SERVING_SYSTEM, [serving(1, (RADIO_LTE,)), serving_plmn(510, 11, "XL Axiata")])
+        _, reply = self.uqmid_only("nas_get_serving_system")
+        self.assertEqual(reply["plmn_description"], "XL Axiata")
+
     def test_get_serving_system_error(self):
         self.fail(SERVING_SYSTEM)
         rc, reply = self.both("--get-serving-system", "nas_get_serving_system")

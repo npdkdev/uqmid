@@ -13,6 +13,7 @@ docs/hardware-test.md ("Phase 3: phase3-proto").
 
 import json
 import os
+import threading
 import shutil
 import subprocess
 import time
@@ -757,6 +758,18 @@ class QmiErrors(Proto):
         self.assertFalse(self.blocked())
         self.assertLess(self.elapsed, 40)
         self.assertEqual(len(self.ubus_calls("uqmid.modem.wan", "down")), 1)
+
+    def test_booting_modem_does_not_use_up_the_wait(self):
+        # at router boot the DW5821E's QMI does not answer for 30-60 s; the
+        # handler gave up after 2 * timeout + 20 s although the session came
+        # a few seconds later (M28C, 2026-12-12)
+        self.dev.cmd(cmd="mute", on=True)
+        unmute = threading.Timer(26, lambda: self.dev.cmd(cmd="mute", on=False))
+        unmute.start()
+        self.addCleanup(unmute.cancel)
+        self.assertEqual(self.run_proto("qmi", "setup", self.config(timeout="1")), 0, self.output)
+        self.assertGreater(self.elapsed, 22)  # longer than the limit of 22 s
+        self.assertNotIn("No session after", self.output)
 
     def test_puk_needed(self):
         self.dev.cmd(cmd="sim_lock", pin="1234", state="puk_required")

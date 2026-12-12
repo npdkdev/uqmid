@@ -134,7 +134,7 @@ Kept from upstream uqmid. No arguments, no reply.
 | `stop_iface` | `down` sent the stop of the session, waiting for the modem's answer (at most 10 seconds); then `registered` |
 | `failed` | gave up, see `reason` / `last_error` |
 | `destroy` | being removed |
-| `gone` | the device node went away; uqmid looks for it every second and starts over with `resync` when it is back |
+| `gone` | the device node went away; uqmid looks for it every second and starts over with `resync` when it is back as a QMI node (its USB interface bound to `qmi_wwan`; a node bound to another driver, such as `cdc_mbim` after the modem moved to MBIM, is left alone and logged once) |
 | `unresponsive` | the node exists but the modem does not answer the CTL sync; uqmid tries `resync` again every 30 seconds |
 
 Three requests to one service timing out in a row make uqmid `resync` the
@@ -1078,6 +1078,11 @@ takes longer answers `TIMEOUT`, `{"error": "Request timed out"}`.
 `nas_get_cell_location_info` keeps uqmi's output, which is not strict JSON:
 the cells inside `intrafrequency_lte_info` and the other lists are tables
 without a name, and some names repeat. ubus passes it as uqmi prints it.
+
+Fixed: `plmn_description` of `nas_get_serving_system` (and of the
+`serving_system` event) is left out when it is not UTF-8. The TLV names no
+coding, and a network that sends its name in UCS-2 or GSM 7-bit made uqmi
+print raw bytes, which is not valid JSON. UTF-8 names print as in uqmi.
 
 Fixed: upstream uqmi indexes its name tables with the modem's value
 without a bounds check, and reads past the table or a NULL entry (a crash
