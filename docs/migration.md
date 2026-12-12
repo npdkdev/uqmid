@@ -81,14 +81,27 @@ apk add --allow-untrusted /tmp/uqmid-*.apk /tmp/uqmi-*.apk
 ```
 
 `opkg update` or `apk update` first, because the dependencies come from
-the release's feeds. uqmid starts when it is installed; bring the modem's
-interface up again so that netifd runs the new handler:
+the release's feeds. On a system where uqmid is not running yet (moving
+from upstream uqmi, or a uqmid that was stopped), installing only enables
+and starts uqmid; bring the modem's interface up again so that netifd runs
+the new handler:
 
 ```
 ifup wwan
 ```
 
 (`wwan` being the interface's name in `/etc/config/network`.)
+
+Upgrading a uqmid that is running (from 2026.12.17 on): the package's
+install script restarts uqmid, so that the new `/usr/sbin/uqmid` runs and
+not the old one from the replaced file, and then runs `ifup` for each
+`proto qmi` and `proto uqmid` interface that was up. The modem's data
+connection drops for a few seconds and comes back by itself; no `ifup` by
+hand. The restart is written to the system log (`logread -e uqmid`).
+The package manager runs the new package's script, so this also holds
+for an upgrade from 2026.12.16 or older. Before 2026.12.17 there was no
+such script: after an upgrade the old daemon went on running until
+`/etc/init.d/uqmid restart` and `ifup wwan` by hand.
 
 ## Keeping uqmid's uqmi
 

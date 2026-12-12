@@ -21,7 +21,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=uqmid
-PKG_VERSION:=2026.12.16
+PKG_VERSION:=2026.12.17
 PKG_RELEASE:=1
 
 PKG_LICENSE:=GPL-2.0-or-later
@@ -93,6 +93,37 @@ define Package/uqmid/install
 	$(INSTALL_DIR) $(1)/etc/init.d
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/uqmid/uqmid.init.sh \
 		$(1)/etc/init.d/uqmid
+endef
+
+# An upgrade replaces /usr/sbin/uqmid but not the daemon procd runs:
+# default_postinst only "start"s the init script, and procd leaves a running
+# instance with the same command alone, so the old daemon goes on from the
+# deleted file ("/usr/sbin/uqmid (deleted)" in /proc/<pid>/exe). If a uqmid
+# runs a binary that is no longer /usr/sbin/uqmid, note the qmi and uqmid
+# interfaces that are up, restart uqmid and bring those interfaces up again
+# (a short data gap). The process is checked, not only whether one runs,
+# because with apk this runs after default_postinst, which has already
+# started a uqmid that was not running (on a fresh install, or after it was
+# stopped): that one runs the new file and is left alone. Only on a live
+# system, not when the package goes into an image.
+define Package/uqmid/postinst
+#!/bin/sh
+if [ -z "$${IPKG_INSTROOT}" ]; then
+	uqmid_old=
+	for uqmid_pid in $$(pidof uqmid); do
+		[ "$$(readlink "/proc/$$uqmid_pid/exe")" = /usr/sbin/uqmid ] || uqmid_old=1
+	done
+	if [ -n "$$uqmid_old" ]; then
+		uqmid_ifaces=$$(ubus call network.interface dump 2>/dev/null | jsonfilter \
+			-e "@.interface[@.up=true && @.proto='qmi'].interface" \
+			-e "@.interface[@.up=true && @.proto='uqmid'].interface")
+		logger -t uqmid "upgrade: restarting uqmid, then ifup $${uqmid_ifaces:-(no interface up)}"
+		/etc/init.d/uqmid restart
+		for uqmid_iface in $$uqmid_ifaces; do
+			ifup "$$uqmid_iface"
+		done
+	fi
+fi
 endef
 
 define Package/uqmi/install

@@ -13,7 +13,9 @@
 # .apk for 25.12). The rootfs's own package manager (opkg or apk) runs in a
 # chroot, so the packages must be for the host's architecture (x86_64);
 # packages for other targets get the --static checks only (.ipk, or .apk
-# read with apk-tools 3: $APK or the "apk" in PATH).
+# read with apk-tools 3: $APK or the "apk" in PATH): the files, uqmi's
+# dependency on uqmid, the client, the init script, and uqmid's install
+# script (restart of a running uqmid on an upgrade, then ifup).
 #
 # The package feeds are the rootfs's own (/etc/opkg/distfeeds.conf or
 # /etc/apk/repositories.d/distfeeds.list), mirrored into the rootfs with only
@@ -140,6 +142,35 @@ check_init() { # check_init <root>
 	fi
 }
 
+# check_upgrade_script <what> <script file>: an upgrade replaces
+# /usr/sbin/uqmid while the old daemon keeps running from the deleted file,
+# so uqmid's install script restarts a running uqmid and brings the modem
+# interfaces up again, on a live system only, and still runs
+# default_postinst (the init script enabled and started)
+check_upgrade_script() {
+	if [ ! -s "$2" ]; then
+		fail "$1: none"
+		return
+	fi
+	if sh -n "$2" 2>"$work/sh-n.err"; then
+		pass "$1 is valid sh"
+	else
+		fail "$1 is not valid sh: $(cat "$work/sh-n.err")"
+	fi
+	grep -q 'default_postinst' "$2" &&
+		pass "$1 runs default_postinst" ||
+		fail "$1 does not run default_postinst"
+	if grep -q 'IPKG_INSTROOT' "$2" &&
+		grep -q 'pidof uqmid' "$2" &&
+		grep -q '/etc/init\.d/uqmid restart' "$2" &&
+		grep -q 'network\.interface dump' "$2" &&
+		grep -q '^[[:space:]]*ifup ' "$2"; then
+		pass "$1 restarts a running uqmid and calls ifup for the modem interfaces"
+	else
+		fail "$1 does not restart a running uqmid and call ifup"
+	fi
+}
+
 static_ipk() { # static_ipk <package dir>
 	for p in uqmid uqmi; do
 		ipk=$(find "$1" -name "${p}_*.ipk" | head -n 1)
@@ -165,6 +196,12 @@ static_ipk() { # static_ipk <package dir>
 	check_client "$d/sbin/uqmi"
 	d=$(ipk_extract "$ipk_uqmid")
 	check_init "$d"
+	# opkg runs postinst, whose default_postinst sources postinst-pkg
+	d=$(mktemp -d -p "$work")
+	tar -xzf "$ipk_uqmid" -C "$d" ./control.tar.gz
+	tar -xzf "$d/control.tar.gz" -C "$d"
+	cat "$d/postinst" "$d/postinst-pkg" > "$work/uqmid.postinst" 2>/dev/null
+	check_upgrade_script "uqmid postinst" "$work/uqmid.postinst"
 }
 
 # apk: read with apk-tools 3 ($APK or the "apk" in PATH, e.g. an SDK's
@@ -201,6 +238,16 @@ static_apk() { # static_apk <package dir>
 	fi
 	check_client "$d_uqmi/sbin/uqmi"
 	check_init "$d_uqmid"
+	# apk runs post-install on a fresh install and post-upgrade on an
+	# upgrade; adbdump prints each as a YAML block ("  post-install: |")
+	for sc in post-install post-upgrade; do
+		${APK:-apk} adbdump "$apk_uqmid" | awk -v sc="$sc" '
+			$0 ~ "^  " sc ": [|]" { on = 1; next }
+			on && /^    / { sub(/^    /, ""); print; next }
+			on && /^ *$/ { print ""; next }
+			on { exit }' > "$work/uqmid.$sc"
+		check_upgrade_script "uqmid $sc" "$work/uqmid.$sc"
+	done
 }
 
 if [ "$mode" = static ]; then
