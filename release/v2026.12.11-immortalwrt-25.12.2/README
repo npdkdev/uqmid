@@ -1,0 +1,14 @@
+Files of the GitHub release v2026.12.11-immortalwrt-25.12.2 (uqmid and
+uqmi for ImmortalWrt 25.12.2, rockchip/armv8, aarch64_generic, apk),
+built from 7a15239 by a cloud session that may not create releases.
+notes.md is the release text. To publish it from a checkout of this
+branch:
+
+  cd release/v2026.12.11-immortalwrt-25.12.2
+  sha256sum -c SHA256SUMS
+  gh release create v2026.12.11-immortalwrt-25.12.2 \
+    --repo npdkdev/uqmid \
+    --target 7a15239811776c07dec45e977322e22f13db6b7b \
+    --title "uqmid 2026.12.11 for ImmortalWrt 25.12.2 (rockchip/armv8, aarch64_generic)" \
+    --notes-file notes.md \
+    uqmid-2026.12.11-r1.apk uqmi-2026.12.11-r1.apk SHA256SUMS
