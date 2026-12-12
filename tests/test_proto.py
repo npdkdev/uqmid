@@ -636,8 +636,15 @@ class NewSession(Proto):
         p = self.start_watch(1, watch_options())
         self.ifstatus("wan_4", "198.51.100.40")
         self.change_session()
-        wait_for(lambda: os.path.exists(signals) and open(signals).read().split() == ["USR2", "USR1"],
-                 timeout=15)
+
+        def received():
+            if not os.path.exists(signals):
+                return []
+            with open(signals) as f:
+                return f.read().split()
+        # the watch sends USR2, then USR1; the fake's shell runs traps that
+        # wait together in signal number order, so only both are checked
+        wait_for(lambda: sorted(received()) == ["USR1", "USR2"], timeout=15)
         # longer than the watch waits for the lease (settle 2 s)
         time.sleep(3)
         self.assertIsNone(p.poll(), "the watch ended")
