@@ -403,6 +403,43 @@ commands were missing.
 Still open: the hardware tests (`docs/hardware-test.md`), which need a
 modem.
 
+### Router build: ImmortalWrt 25.12.2, rockchip/armv8 (2026-12-12)
+
+The packages for the owner's router (MangoPi M28C, Dell DW5821E):
+ImmortalWrt 25.12.2 (`r38135-0c4cd0f9920a`), `rockchip/armv8`, package arch
+`aarch64_generic`, apk. Built from `7a15239` with
+`immortalwrt-sdk-25.12.2-rockchip-armv8_gcc-14.3.0_musl.Linux-x86_64.tar.zst`
+(sha256 `732a18e11ccc2ad603762856d14e1b40f8d0b9bb217c288e7c159b639be30a98`,
+as in the release's `sha256sums`).
+
+- `scripts/build-sdk.sh` needed no change: ImmortalWrt's
+  `feeds.conf.default` names its feeds `base` (`--root=package`) and
+  `packages` too (immortalwrt/immortalwrt `4fc16f29`, immortalwrt/packages
+  `84bd8638`). The SDK's host needs `rsync` and GNU `awk`.
+- `scripts/check-install.sh --static` now reads `.apk` files as well (with
+  `$APK` or `apk`, as `check-package-size.sh`); before, it took `.ipk` only.
+- The dependencies are the router's: `libubox20260213`,
+  `libblobmsg-json20260213`, `libubus20251202`, `libjson-c5`, plus
+  `libtalloc` (2.4.2-r1 in the 25.12.2 feed; `apk update` first).
+
+| check | result |
+|---|---|
+| `uqmid-2026.12.11-r1.apk` | 100460 bytes, sha256 `df016ed089cfd465c2ea9588dfd795fa81a930544643db0955d72ac28a29ae7d` |
+| `uqmi-2026.12.11-r1.apk` | 9326 bytes, sha256 `163785acabb8cc3f75765611c8a7f5a168406e46d0a7c20d14a9dfe21d5e360a` |
+| `check-package-size.sh uqmid usr/sbin/uqmid 307200` | rc 0; 233949 bytes, 230061 loaded |
+| `check-package-size.sh uqmi sbin/uqmi 40960` | rc 0; 28635 bytes, 24787 loaded |
+| `check-install.sh --static` | 9 pass, 0 fail |
+| dependencies against the 25.12.2 feed indexes (base, packages, target, kmods) | all present; the feed's `uqmi` is `2025.07.30~7914da43-r2`, lower than ours |
+| `check-install.sh` on a rootfs | not run: ImmortalWrt publishes no rootfs tarball for `rockchip/armv8`, and the chroot check needs x86_64 packages |
+
+Release `v2026.12.11-immortalwrt-25.12.2`: the cloud session that built
+the packages may not create GitHub releases (HTTP 403, "not permitted for
+this session type"). The two `.apk` files, `SHA256SUMS` and the release
+notes are in `release/v2026.12.11-immortalwrt-25.12.2/` on branch
+`claude/friendly-hamilton-eq3fcs`; the release is made from there (see
+`README` in that directory) and will be at
+https://github.com/npdkdev/uqmid/releases/tag/v2026.12.11-immortalwrt-25.12.2.
+
 ## What phases 3 to 6 needed
 
 - Phase 3: `uqmi` built as a ubus client of uqmid (no `uqmi/dev.c`), the

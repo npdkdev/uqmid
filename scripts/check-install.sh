@@ -12,7 +12,8 @@
 # scripts/build-sdk.sh with the SDK of the same release (.ipk for 24.10,
 # .apk for 25.12). The rootfs's own package manager (opkg or apk) runs in a
 # chroot, so the packages must be for the host's architecture (x86_64);
-# packages for other targets get the --static checks only.
+# packages for other targets get the --static checks only (.ipk, or .apk
+# read with apk-tools 3: $APK or the "apk" in PATH).
 #
 # The package feeds are the rootfs's own (/etc/opkg/distfeeds.conf or
 # /etc/apk/repositories.d/distfeeds.list), mirrored into the rootfs with only
@@ -166,8 +167,48 @@ static_ipk() { # static_ipk <package dir>
 	check_init "$d"
 }
 
+# apk: read with apk-tools 3 ($APK or the "apk" in PATH, e.g. an SDK's
+# staging_dir/host/bin/apk), as in check-package-size.sh
+apk_extract() {
+	d=$(mktemp -d -p "$work")
+	${APK:-apk} extract --allow-untrusted --destination "$d" "$1" >/dev/null
+	echo "$d"
+}
+
+static_apk() { # static_apk <package dir>
+	for p in uqmid uqmi; do
+		apk=$(find "$1" -name "${p}-[0-9]*.apk" | head -n 1)
+		if [ -z "$apk" ]; then
+			fail "no ${p}-*.apk under $1"
+			return
+		fi
+		eval "apk_$p=\$apk"
+	done
+	echo "== static: $(basename "$apk_uqmid") $(basename "$apk_uqmi")"
+	d_uqmid=$(apk_extract "$apk_uqmid")
+	d_uqmi=$(apk_extract "$apk_uqmi")
+	(cd "$d_uqmid" && find . -type f -o -type l | sed 's|^\./||') > "$work/uqmid.files"
+	(cd "$d_uqmi" && find . -type f -o -type l | sed 's|^\./||') > "$work/uqmi.files"
+	check_files uqmid "$work/uqmid.files" usr/sbin/uqmid \
+		lib/netifd/proto/uqmid.sh etc/hotplug.d/usbmisc/01-uqmid \
+		etc/init.d/uqmid
+	check_files uqmi "$work/uqmi.files" sbin/uqmi lib/netifd/proto/qmi.sh
+	if ${APK:-apk} adbdump "$apk_uqmi" |
+		sed -n '/^  depends:/,/^  [a-z]/p' | grep -qx '    - uqmid'; then
+		pass "uqmi depends on uqmid"
+	else
+		fail "uqmi does not depend on uqmid"
+	fi
+	check_client "$d_uqmi/sbin/uqmi"
+	check_init "$d_uqmid"
+}
+
 if [ "$mode" = static ]; then
-	static_ipk "$pkgdir"
+	if find "$pkgdir" -name 'uqmid-[0-9]*.apk' | grep -q .; then
+		static_apk "$pkgdir"
+	else
+		static_ipk "$pkgdir"
+	fi
 	echo "== $fails failed, $missing missing (phase 3)"
 	[ "$fails" = 0 ] || exit 1
 	[ "$missing" = 0 ] || [ "${ALLOW_MISSING_PHASE3:-}" = 1 ] || exit 1
