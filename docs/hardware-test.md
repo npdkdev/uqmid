@@ -626,3 +626,45 @@ with an APN that gives IPv6, `ifup wwan`, and keep `logread -f` open.
    --set-ip-family ipv6 --get-current-settings` a few times. Note whether
    the IPv6 address and gateway change between calls while `status` keeps
    the first ones.
+
+## Reconnect and the new session in place: `reconnect-on-register`, `session-in-place`
+
+From release 2026.12.14 a reconnect that waits for its backoff starts as
+soon as the modem registers again after it said it was not registered.
+From the release after it, the watch hands a new session's addresses on
+without restarting the interface, and wakes on uqmid's events. Install the
+packages, `ifup wwan` (dual-stack as above), and keep `logread -f` open.
+
+1. **Radio off and on**: `ubus call uqmid.modem.wwan dms_set_operating_mode
+   '{"value":"low_power"}'`, wait 60 seconds, then the same with
+   `"online"`. The log has "Registered again, reconnecting now" within a
+   few seconds of the modem registering, then "wwan has a new session (1 ->
+   2), addresses updated" from netifd's `wwan`, not "restarting it".
+   `ifstatus wwan` keeps its uptime; `ifstatus wwan_4` has the address of
+   `ubus call uqmid.modem.wwan status` within 2 seconds of the session
+   starting, and `ping -c 3 -I wwan0 1.1.1.1` works.
+2. **Mode change**: `uqmi -d /dev/cdc-wdm0 --set-network-modes lte`, then
+   `--set-network-modes umts,lte` (or what the router had before). Each
+   gives a new session with a new address, updated in place as in 1;
+   `wwan` keeps its uptime over both. `ip -6 addr show dev wwan0 scope
+   global` has one address, the one in `status`, and `ping -6 -c 3
+   openwrt.org` works.
+3. **The watch goes with the interface**: `ifdown wwan`; `ps w | grep -E
+   'uqmid-watch|ubus listen'` shows nothing and `/var/run/uqmid/` has no
+   `wwan.watch.*` fifo.
+
+Results of the router test (MangoPi M28C, DW5821E, 2026-12-12 19:31, the
+scripts of this branch on the 2026.12.14 packages):
+
+| case | result |
+|---|---|
+| radio off 20 s, on | new session at once ("Registered again"), lease via udhcpc USR2/USR1 within the second, "(5 -> 6), addresses updated", no restart |
+| mode `lte` | "(6 -> 7), addresses updated" 4 s after the mode change, `wwan` uptime 101 -> 119 s |
+| mode `umts,lte` | "(7 -> 8), addresses updated", `wwan` uptime on to 244 s |
+| IPv6 after them | one global address, the one in `status`, default route via the new gateway, IPv4 and IPv6 http 204 |
+| `ifdown wwan` | no watch, no listener, no fifo left |
+
+A netifd `renew` alone did not work on this modem: udhcpc sent the renew
+to the old server and broadcast it twice without an answer, and the watch
+restarted the interface after 6 seconds. A fresh discover was answered at
+once.

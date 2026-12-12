@@ -93,27 +93,50 @@ while it was being stopped and `wwan_4` got no address).
 
 ## The watch
 
-`uqmid-watch.sh <interface> <modem> <session>` runs as the interface's
-protocol task (netifd stops it with the interface). Every 5 seconds it
-reads `status`; when the modem is `live` and `connected` with another
-`session` than the one handed to netifd, it writes the new number to
+`uqmid-watch.sh <interface> <modem> <session> [option=value ...]` runs as
+the interface's protocol task (netifd stops it with the interface). The
+setup passes `ifname`, `dhcp`, `dhcpv6`, `defaultroute`, `peerdns` and
+`zone`. It follows uqmid's session: when the modem is `live` and
+`connected` with another `session` than the one handed to netifd, it hands
+the new session's addresses on while the interface stays up:
+
+- IPv6, and IPv4 with `dhcp` 0: one netifd update with the new addresses,
+  routes and DNS servers (`uqmid_static_update` in the handler). It has no
+  `keep`, so it replaces the addresses handed on before.
+- IPv4 with DHCP: the DHCP client of `<interface>_4` asks for a lease
+  again. The modem of the router test (DW5821E) does not answer a renew of
+  the old session's lease, so the watch sends udhcpc `USR2` (release) and
+  `USR1` (discover), using its pid file `/var/run/udhcpc-<ifname>.pid`;
+  without it, it asks netifd for a `renew`. It then waits up to 6 seconds
+  for `<interface>_4` to have the session's address.
+
+When that does not work (the update is refused, DHCP does not get the new
+address, or IPv6 runs on DHCPv6, whose prefix goes to the LAN), or when the
+setup passed no options, the watch writes the new number to
 `/var/run/uqmid/<interface>.restart` and exits. netifd takes an interface
 down whose protocol task ended and brings it up again; the teardown then
 sees the flag for the current session and keeps the session (no `down`),
 and the setup hands its addresses on. The `<interface>_4` and `_6` DHCP
 interfaces are added again, so DHCP asks for a lease on the new session.
 
+The watch listens for uqmid's `uqmid.modem.<modem>.session` and `.state`
+events (`ubus listen` into a fifo next to the flag) and reads `status` when
+one comes, and every 5 seconds without one. The listener and the fifo go
+when netifd stops the watch.
+
 A new session is one that uqmid started again by itself (after the
 network dropped it, `autoconnect`) or one that the modem set up again with
 other settings (uqmid checks them, see `status` in docs/ubus-api.md). On
 the router of the 2026-12-12 test, a mode change (`uqmi
 --set-network-modes lte`) left the interface with the old address and no
-data for minutes; with the watch it is restarted within about 10 seconds
-of uqmid seeing the change (the check comes 3 seconds after the
-indication, or within 30 seconds without one, and the watch looks every 5
-seconds). A session that is down, or a modem that `failed` or is `gone`,
-does not end the watch: uqmid starts the session again, or the interface
-stays as it is.
+data for minutes. With the restart the internet was back about 10 seconds
+after uqmid had the new session (the watch looked every 5 seconds, then
+netifd took the interface down and up); with the update in place and the
+event it is back within 1 to 2 seconds, and `<interface>` keeps its uptime
+(router test 2026-12-12 19:31: radio off and on, two mode changes). A
+session that is down, or a modem that `failed` or is `gone`, does not end
+the watch: uqmid starts the session again, or the interface stays as it
+is.
 
 ## Errors
 
@@ -154,8 +177,8 @@ failure calls `up` again, which starts the modem over.
 - No `cid_4`, `pdh_4`, `cid_6`, `pdh_6` in the interface data: the session
   belongs to uqmid.
 - After a reconnect or a session change with new addresses the interface
-  is restarted with the new ones (the watch). `qmi.sh` left static
-  addresses as they were.
+  gets the new ones (the watch), in place or with a restart. `qmi.sh` left
+  static addresses as they were.
 - When uqmid restarts (procd respawns it), its modems are gone and the
   interfaces have to be brought up again (`ifup`).
 
@@ -169,3 +192,8 @@ the test if it is ever run. `UQMID_SYSFS` points the interface lookup at a
 directory of the test; nothing else sets it. `UQMID_WATCH` and
 `UQMID_RUNDIR` point at the watch script and the flag directory of the
 test, and `UQMID_WATCH_INTERVAL` makes the watch look more often.
+`UQMID_NETIFD_PROTO` and `UQMID_PROTO` point the watch at the test's
+`netifd-proto.sh` and handler, `UQMID_UDHCPC_PIDFILE` at a process that
+stands in for udhcpc, `UQMID_WATCH_SETTLE` shortens the wait for the DHCP
+lease, and the `ubus` stand-in answers an interface's `status` from
+`$NETIFD_STATUS_DIR/<interface>` when the test wrote one.

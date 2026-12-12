@@ -100,7 +100,11 @@ class Proto(EnvTestCase):
                                   os.environ.get("PATH", "/usr/bin:/bin")]),
             NETIFD_LOG=self.netifd_log,
             UBUS_REAL=self.env.ubus_bin, UBUS_SOCKET=self.env.sock,
-            UQMID_SYSFS=self.sysfs, UQMID_WATCH=self.watch, UQMID_RUNDIR=self.rundir)
+            UQMID_SYSFS=self.sysfs, UQMID_WATCH=self.watch, UQMID_RUNDIR=self.rundir,
+            UQMID_NETIFD_PROTO=os.path.join(w, "lib", "netifd", "netifd-proto.sh"),
+            UQMID_PROTO=os.path.join(self.proto_dir, "uqmid.sh"),
+            NETIFD_STATUS_DIR=os.path.join(w, "ifstatus"),
+            UQMID_UDHCPC_PIDFILE=os.path.join(w, "udhcpc.pid"))
         self.env_vars.update(jshn_env())
 
     def start_uqmid(self):
@@ -427,6 +431,13 @@ NEW_V4 = [[21, "350200c0"], [22, "356433c6"], [30, "286433c6"], [32, "296433c6"]
           [33, "fcffffff"], [41, "dc050000"], [43, "04"]]
 
 
+def watch_options(**given):
+    """The options the setup hands to the watch, as the setup writes them."""
+    o = dict(ifname="wwan0", dhcp="", dhcpv6="", defaultroute="", peerdns="", zone="")
+    o.update(given)
+    return ["%s=%s" % (k, o[k]) for k in ("ifname", "dhcp", "dhcpv6", "defaultroute", "peerdns", "zone")]
+
+
 class NewSession(Proto):
     """netifd gets the session that uqmid has (hardware test of 2026-12-12)."""
 
@@ -449,7 +460,7 @@ class NewSession(Proto):
     def test_setup_starts_the_watch(self):
         self.setup_ok(self.config())
         self.assertEqual(self.calls("proto_run_command"),
-                         [["wan", self.watch, "wan", "wan", "1"]])
+                         [["wan", self.watch, "wan", "wan", "1"] + watch_options()])
 
     def test_ifup_on_a_live_interface(self):
         # ifup: teardown and setup right after it, while the modem is slow
@@ -465,7 +476,8 @@ class NewSession(Proto):
         self.assertEqual(self.static_address(), "198.51.100.40")
         self.assertEqual(self.static_address(), status["ipv4"]["address"])
         self.assertEqual(status["session"], 2)
-        self.assertEqual(self.calls("proto_run_command"), [["wan", self.watch, "wan", "wan", "2"]])
+        self.assertEqual(self.calls("proto_run_command"),
+                         [["wan", self.watch, "wan", "wan", "2"] + watch_options(dhcp="0")])
 
     def test_ifup_with_dhcp_gets_a_new_session(self):
         self.setup_ok(self.config())
@@ -513,6 +525,161 @@ class NewSession(Proto):
         with self.assertRaises(subprocess.TimeoutExpired):
             self.run_watch(1, timeout=3)
         self.assertFalse(os.path.exists(os.path.join(self.rundir, "wan.restart")))
+
+    # the watch with the options of the setup: a new session without a restart
+
+    def start_watch(self, session, options, interval="0.2", settle="2"):
+        env = dict(self.env_vars, UQMID_WATCH_INTERVAL=interval, UQMID_WATCH_SETTLE=settle)
+        p = subprocess.Popen(self.shell + [self.watch, "wan", "wan", str(session)] + options,
+                             env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(self.stop_watch, p)
+        return p
+
+    def stop_watch(self, p):
+        if p.poll() is None:
+            p.terminate()
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+        return p.stdout.read()
+
+    def change_session(self):
+        """The modem sets the session up again with 198.51.100.40."""
+        self.new_settings()
+        self.dev.cmd(cmd="indicate", service=3, message=NAS_SERVING_SYSTEM,
+                     tlvs=[[0x01, "010101020108"]])
+
+    def update_with(self, address, timeout=15):
+        """The netifd update that carries the IPv4 address, once there is one."""
+        found = []
+
+        def seen():
+            found[:] = [u for u in self.updates()
+                        if any(c[0] == "proto_add_ipv4_address" and c[1] == address for c in u["calls"])]
+            return bool(found)
+        wait_for(seen, timeout=timeout)
+        return found[0]
+
+    def restart_flag(self):
+        return os.path.exists(os.path.join(self.rundir, "wan.restart"))
+
+    def ifstatus(self, interface, ipv4):
+        d = self.env_vars["NETIFD_STATUS_DIR"]
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, interface), "w") as f:
+            json.dump({"up": True, "ipv4-address": [{"address": ipv4, "mask": 30}]}, f)
+
+    def test_watch_updates_static_addresses_in_place(self):
+        self.setup_ok(self.config(dhcp="0"))
+        open(self.netifd_log, "w").close()
+        p = self.start_watch(1, watch_options(dhcp="0"))
+        self.change_session()
+        u = self.update_with("198.51.100.40")
+        # one update that replaces the old addresses: no keep, the modem
+        # in the data, the new gateway as the default route
+        self.assertEqual(u["ifname"], "wwan0")
+        self.assertEqual(self.calls("proto_set_keep"), [])
+        self.assertEqual(u["data"]["modem"], "wan")
+        self.assertIn(["proto_add_ipv4_route", "0.0.0.0", "0", "198.51.100.41"], u["calls"])
+        self.assertIsNone(p.poll(), "the watch ended")
+        self.assertFalse(self.restart_flag())
+        self.assertEqual(self.dev.requests(1, WDS_STOP_NETWORK), [])
+        out = self.stop_watch(p)
+        self.assertIn("new session (1 -> 2), addresses updated", out)
+        # the listener went with the watch
+        self.assertEqual([f for f in os.listdir(self.rundir) if ".watch." in f], [])
+
+    def test_watch_follows_a_second_change(self):
+        # after an update in place the watch follows the new session
+        self.setup_ok(self.config(dhcp="0"))
+        p = self.start_watch(1, watch_options(dhcp="0"))
+        self.change_session()
+        self.update_with("198.51.100.40")
+        self.dev.cmd(cmd="drop_session")
+        # the setup's update, the first change and the second
+        wait_for(lambda: len([u for u in self.updates()
+                              if any(c[0] == "proto_add_ipv4_address" for c in u["calls"])]) >= 3,
+                 timeout=15)
+        self.assertIsNone(p.poll(), "the watch ended")
+        self.assertIn("(2 -> 3), addresses updated", self.stop_watch(p))
+
+    def test_watch_wakes_on_the_event(self):
+        # a poll every 60 s: only uqmid's event can wake the watch in time
+        self.setup_ok(self.config(dhcp="0"))
+        p = self.start_watch(1, watch_options(dhcp="0"), interval="60")
+        time.sleep(0.5)
+        self.change_session()
+        start = time.monotonic()
+        self.update_with("198.51.100.40", timeout=15)
+        self.assertLess(time.monotonic() - start, 10)
+        self.assertIsNone(p.poll())
+
+    def fake_udhcpc(self):
+        """A process in udhcpc's place that writes down the signals it gets."""
+        signals = os.path.join(self.env.workdir, "udhcpc.signals")
+        script = ("trap 'echo USR1 >> %s' USR1; trap 'echo USR2 >> %s' USR2; "
+                  "while :; do sleep 0.1; done" % (signals, signals))
+        p = subprocess.Popen(self.shell + ["-c", script])
+        self.addCleanup(lambda: (p.kill(), p.wait()))
+        with open(self.env_vars["UQMID_UDHCPC_PIDFILE"], "w") as f:
+            f.write("%d\n" % p.pid)
+        time.sleep(0.3)
+        return signals
+
+    def test_watch_asks_udhcpc_for_a_new_lease(self):
+        # the modem does not answer a renew of the old lease: udhcpc lets
+        # it go and discovers again, the interface stays up
+        self.setup_ok(self.config())
+        signals = self.fake_udhcpc()
+        p = self.start_watch(1, watch_options())
+        self.ifstatus("wan_4", "198.51.100.40")
+        self.change_session()
+
+        def received():
+            if not os.path.exists(signals):
+                return []
+            with open(signals) as f:
+                return f.read().split()
+        # the watch sends USR2, then USR1; the fake's shell runs traps that
+        # wait together in signal number order, so only both are checked
+        wait_for(lambda: sorted(received()) == ["USR1", "USR2"], timeout=15)
+        # longer than the watch waits for the lease (settle 2 s)
+        time.sleep(3)
+        self.assertIsNone(p.poll(), "the watch ended")
+        self.assertFalse(self.restart_flag())
+        self.assertEqual(self.ubus_calls("network.interface.wan_4", "renew"), [])
+        self.assertIn("addresses updated", self.stop_watch(p))
+
+    def test_watch_renews_through_netifd_without_udhcpc(self):
+        self.setup_ok(self.config())
+        p = self.start_watch(1, watch_options())
+        self.ifstatus("wan_4", "198.51.100.40")
+        self.change_session()
+        wait_for(lambda: self.ubus_calls("network.interface.wan_4", "renew"), timeout=15)
+        time.sleep(3)
+        self.assertIsNone(p.poll(), "the watch ended")
+        self.assertFalse(self.restart_flag())
+        self.assertIn("addresses updated", self.stop_watch(p))
+
+    def test_watch_restarts_when_dhcp_keeps_the_old_address(self):
+        self.setup_ok(self.config())
+        p = self.start_watch(1, watch_options())
+        self.ifstatus("wan_4", "192.0.2.20")
+        self.change_session()
+        self.assertEqual(p.wait(timeout=20), 0)
+        self.assertEqual(len(self.ubus_calls("network.interface.wan_4", "renew")), 1)
+        self.assertTrue(self.restart_flag())
+        self.assertIn("restarting it", self.stop_watch(p))
+
+    def test_watch_restarts_for_dhcpv6(self):
+        # DHCPv6 hands a prefix to the LAN: set up again from the start
+        self.setup_ok(self.config(pdptype="ipv4v6", dhcpv6="1"))
+        p = self.start_watch(1, watch_options(dhcpv6="1"))
+        self.dev.cmd(cmd="drop_session")
+        self.assertEqual(p.wait(timeout=20), 0)
+        self.assertTrue(self.restart_flag())
 
     def test_stale_flag_does_not_keep_the_session(self):
         # a flag for another session: the teardown stops as always
