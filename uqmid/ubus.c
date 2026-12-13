@@ -289,12 +289,19 @@ void uqmid_ubus_modem_state_event(struct modem *modem, const char *previous)
 
 static struct blob_buf ev_fields;
 
-void uqmid_ubus_packet_service_event(struct modem *modem, bool connected, int ip_family, int reason)
+void uqmid_ubus_packet_service_event(struct modem *modem, bool connected, int ip_family, int reason,
+				     int verbose_type, int verbose_reason)
 {
 	blob_buf_init(&ev_fields, 0);
 	blobmsg_add_u8(&ev_fields, "connected", connected);
 	blobmsg_add_string(&ev_fields, "family", ip_family == 6 ? "ipv6" : "ipv4");
 	blobmsg_add_u32(&ev_fields, "reason", reason);
+	/* the modem's detailed cause (QmiWdsVerboseCallEndReasonType and its
+	 * reason, e.g. 6/<3GPP cause>), only when it sent one */
+	if (verbose_type) {
+		blobmsg_add_u32(&ev_fields, "verbose_type", verbose_type);
+		blobmsg_add_u32(&ev_fields, "verbose_reason", verbose_reason);
+	}
 	uqmid_ubus_modem_event(modem, "packet_service", ev_fields.head);
 }
 

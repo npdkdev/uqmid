@@ -821,7 +821,7 @@ Sent with `ubus send` as `uqmid.modem.<name>.<event>`. Every event has
 | `state` | modem state changes, including `gone` and `unresponsive` | `state`, `previous`, `reason` |
 | `sim` | SIM state changes | `name`, `state` (`ready`, `pin_required`, `puk_required`, `absent`, `error`), `pin_retries`, `puk_retries`; sent when `state` changes |
 | `serving_system` | NAS serving system indication | same fields as `nas_get_serving_system`: `registration`, `radio_interface`, `plmn_mcc`, `plmn_mnc`, `plmn_description`, `roaming` (each only when the modem sent it) |
-| `packet_service` | WDS packet service status indication | `name`, `connected` (bool), `family` (`ipv4`/`ipv6`), `reason` (QMI call end reason number, 0 when connected) |
+| `packet_service` | WDS packet service status indication | `name`, `connected` (bool), `family` (`ipv4`/`ipv6`), `reason` (QMI call end reason number, 0 when connected), `verbose_type` and `verbose_reason` (the modem's detailed cause: QmiWdsVerboseCallEndReasonType, e.g. 3 call manager or 6 3GPP, and its reason; only on a disconnect that carries one) |
 | `session` | a session is ready (its addresses read) or the modem changed its settings (see `status`) | `name`, `session` (the new number), `reason` (`started` or `changed`) |
 | `signal` | NAS signal info indication (subscription) | same fields as `nas_get_signal_info`: `type` and its values; with LTE and 5G NR at once (EN-DC), `value`: the array of both, as `nas_get_signal_info` replies |
 | `sms_new` | WMS event report with a new message (subscription) | `storage` (`sim` or `me`, the names of uqmi's `--storage`), `index` (int, for `wms_get_message`) |

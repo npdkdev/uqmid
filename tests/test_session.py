@@ -138,6 +138,19 @@ class Session(SessionBase):
                  what="a new session")
         self.wait_state("LIVE")
 
+    def test_packet_service_event_has_the_verbose_reason(self):
+        self.call("configure", {"apn": "internet.example"})
+        self.call("up")
+        self.wait_state("LIVE", timeout=20)
+        # 3GPP (type 6) cause 36, regular deactivation
+        self.dev.cmd(cmd="drop_session", reason=3, verbose=[6, 36])
+        wait_for(lambda: any(not d["connected"] for _, d in self.log.events(PACKET_EVENT)),
+                 what="packet_service disconnected event")
+        ev = [d for _, d in self.log.events(PACKET_EVENT) if not d["connected"]][0]
+        self.assertEqual((ev["reason"], ev["verbose_type"], ev["verbose_reason"]), (3, 6, 36))
+        connected = [d for _, d in self.log.events(PACKET_EVENT) if d["connected"]]
+        self.assertTrue(all("verbose_type" not in d for d in connected))
+
     def test_no_autoconnect_stays_down(self):
         self.call("configure", {"apn": "internet.example", "autoconnect": False})
         self.call("up")

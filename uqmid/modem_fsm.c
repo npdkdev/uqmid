@@ -1296,7 +1296,7 @@ static void wds_packet_service_ind_cb(struct qmi_service *service, struct qmi_ms
 	struct qmi_wds_packet_service_status_indication res = {};
 	int idx = bearer_of(modem, service);
 	bool connected;
-	int reason = 0;
+	int reason = 0, vtype = 0, vreason = 0;
 
 	if (idx < 0)
 		return;
@@ -1306,10 +1306,14 @@ static void wds_packet_service_ind_cb(struct qmi_service *service, struct qmi_ms
 	connected = res.data.connection_status.status == QMI_WDS_CONNECTION_STATUS_CONNECTED;
 	if (!connected && res.set.call_end_reason)
 		reason = res.data.call_end_reason;
+	if (!connected && res.set.verbose_call_end_reason) {
+		vtype = res.data.verbose_call_end_reason.type;
+		vreason = res.data.verbose_call_end_reason.reason;
+	}
 
-	modem_log(modem, LOGL_INFO, "%s: packet service %s (call end reason %d)", bearer_name(idx),
-		  connected ? "connected" : "disconnected", reason);
-	uqmid_ubus_packet_service_event(modem, connected, idx == MODEM_BEARER_IPV6 ? 6 : 4, reason);
+	modem_log(modem, LOGL_INFO, "%s: packet service %s (call end reason %d, verbose %d/%d)", bearer_name(idx),
+		  connected ? "connected" : "disconnected", reason, vtype, vreason);
+	uqmid_ubus_packet_service_event(modem, connected, idx == MODEM_BEARER_IPV6 ? 6 : 4, reason, vtype, vreason);
 
 	if (!connected)
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_PACKET_DISCONNECTED, (void *)(long)idx);
