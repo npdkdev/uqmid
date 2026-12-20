@@ -2,14 +2,22 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Test stand-in for the ubus command: logs every call to $NETIFD_LOG, answers
 # the calls meant for netifd itself (an interface's status from
-# $NETIFD_STATUS_DIR/<interface> when there is one), and passes the rest to the real ubus
-# on the test's ubusd ($UBUS_REAL, $UBUS_SOCKET).
+# $NETIFD_STATUS_DIR/<interface> when there is one; "remove" deletes that file,
+# and an interface without one is not found), and passes the rest to the real
+# ubus on the test's ubusd ($UBUS_REAL, $UBUS_SOCKET).
 (IFS='	'; printf '%s\n' "ubus	$*" >> "$NETIFD_LOG")
 case "$1 $2" in
-"call network"|"call network.interface"*)
-	# an interface's status, when the test wrote one
-	[ "$3" = status ] && [ -n "$NETIFD_STATUS_DIR" ] && [ -f "$NETIFD_STATUS_DIR/${2#network.interface.}" ] &&
-		cat "$NETIFD_STATUS_DIR/${2#network.interface.}"
+"call network.interface."*)
+	f="$NETIFD_STATUS_DIR/${2#network.interface.}"
+	# as ubus: 4 is "Not found"
+	[ -n "$NETIFD_STATUS_DIR" ] && [ -f "$f" ] || exit 4
+	case "$3" in
+	status) cat "$f" ;;
+	remove) rm -f "$f" ;;
+	esac
+	exit 0
+	;;
+"call network"*)
 	exit 0
 	;;
 esac

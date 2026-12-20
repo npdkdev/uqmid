@@ -104,13 +104,26 @@ the new session's addresses on while the interface stays up:
 
 - IPv6, and IPv4 with `dhcp` 0: one netifd update with the new addresses,
   routes and DNS servers (`uqmid_static_update` in the handler). It has no
-  `keep`, so it replaces the addresses handed on before.
+  `keep`, so it replaces the addresses handed on before. A family that the
+  new session does not have loses its address, routes and DNS servers: with
+  IPv4 on DHCP and no IPv6 in the new session the update is empty.
 - IPv4 with DHCP: the DHCP client of `<interface>_4` asks for a lease
   again. The modem of the router test (DW5821E) does not answer a renew of
   the old session's lease, so the watch sends udhcpc `USR2` (release) and
   `USR1` (discover), using its pid file `/var/run/udhcpc-<ifname>.pid`;
   without it, it asks netifd for a `renew`. It then waits up to 6 seconds
   for `<interface>_4` to have the session's address.
+- No IPv4 in the new session (the network gave only IPv6) and `dhcp` not 0:
+  the watch removes `<interface>_4` (`ubus call
+  network.interface.<interface>_4 remove`), when its status says `dynamic`.
+  netifd would keep the address and default route of the session before, and
+  that dead route stays ahead of any other IPv4 way out (router of
+  2026-12-20: no IPv4 although the CLAT on IPv6 was up). An interface that
+  is not there is no error, and one from the config is left alone. When a
+  later session has IPv4 again there is no `<interface>_4` to ask for a
+  lease, so the watch ends as below and the setup adds it again.
+- No IPv6 in the new session and `dhcpv6` 1: `<interface>_6` is removed in
+  the same way.
 
 When that does not work (the update is refused, DHCP does not get the new
 address, or IPv6 runs on DHCPv6, whose prefix goes to the LAN), or when the
@@ -198,4 +211,5 @@ test, and `UQMID_WATCH_INTERVAL` makes the watch look more often.
 `netifd-proto.sh` and handler, `UQMID_UDHCPC_PIDFILE` at a process that
 stands in for udhcpc, `UQMID_WATCH_SETTLE` shortens the wait for the DHCP
 lease, and the `ubus` stand-in answers an interface's `status` from
-`$NETIFD_STATUS_DIR/<interface>` when the test wrote one.
+`$NETIFD_STATUS_DIR/<interface>` when the test wrote one (`remove` deletes
+it; without one the interface is not found, as with ubus).
