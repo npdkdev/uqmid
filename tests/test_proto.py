@@ -686,8 +686,8 @@ class NewSession(Proto):
     # IPv4 must not outlive it (router M28C of 2026-12-20: the dead default
     # route of wwan_4 stayed ahead of every other way out)
 
-    def removed(self):
-        return self.ubus_calls("network.interface.wan_4", "remove")
+    def removed(self, interface="wan_4"):
+        return self.ubus_calls("network.interface." + interface, "remove")
 
     def ipv6_updates(self):
         return [u for u in self.updates()
@@ -777,6 +777,52 @@ class NewSession(Proto):
         wait_for(lambda: self.ubus_calls("network.interface.wan_4", "renew"), timeout=15)
         time.sleep(3)
         self.assertEqual(self.removed(), [])
+        self.check_in_place(p)
+
+    def test_ipv4_only_after_dual_stack_clears_the_ipv6_address(self):
+        # wan itself carries the IPv6 address and default route: an update
+        # without them (and without keep) takes them off
+        p = self.start_dual_stack()
+        open(self.netifd_log, "w").close()
+        self.next_session(refuse=6)
+        wait_for(lambda: self.ubus_calls("network.interface.wan_4", "renew"), timeout=15)
+        time.sleep(3)
+        self.assertEqual(len(self.updates()), 1)
+        u = self.updates()[0]
+        self.assertTrue(u["link-up"])
+        self.assertEqual(u["calls"], [])
+        self.assertEqual(u["data"]["modem"], "wan")
+        self.assertEqual(self.calls("proto_set_keep"), [])
+        self.check_in_place(p)
+
+    def test_dual_stack_after_ipv4_only_hands_ipv6_on_again(self):
+        p = self.start_dual_stack()
+        self.next_session(refuse=6)
+        wait_for(lambda: len(self.ubus_calls("network.interface.wan_4", "renew")) == 1, timeout=15)
+        time.sleep(3)
+        open(self.netifd_log, "w").close()
+        self.next_session()
+        wait_for(lambda: len(self.ipv6_updates()) == 1, timeout=15, what="IPv6 handed on")
+        time.sleep(3)
+        self.check_in_place(p, "(2 -> 3)")
+
+    def test_ipv4_only_after_dual_stack_removes_the_dhcpv6_interface(self):
+        p = self.start_dual_stack(dhcpv6="1")
+        self.ifstatus("wan_6", "192.0.2.20")
+        self.next_session(refuse=6)
+        wait_for(lambda: self.ubus_calls("network.interface.wan_4", "renew"), timeout=15)
+        time.sleep(3)
+        self.assertEqual(len(self.removed("wan_6")), 1)
+        self.assertEqual(self.removed("wan_4"), [])
+        self.check_in_place(p)
+
+    def test_ipv4_only_keeps_a_dhcpv6_interface_of_the_config(self):
+        p = self.start_dual_stack(dhcpv6="1")
+        self.ifstatus("wan_6", "192.0.2.20", dynamic=False)
+        self.next_session(refuse=6)
+        wait_for(lambda: self.ubus_calls("network.interface.wan_4", "renew"), timeout=15)
+        time.sleep(3)
+        self.assertEqual(self.removed("wan_6"), [])
         self.check_in_place(p)
 
     def test_stale_flag_does_not_keep_the_session(self):

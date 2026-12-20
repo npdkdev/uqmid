@@ -104,7 +104,9 @@ the new session's addresses on while the interface stays up:
 
 - IPv6, and IPv4 with `dhcp` 0: one netifd update with the new addresses,
   routes and DNS servers (`uqmid_static_update` in the handler). It has no
-  `keep`, so it replaces the addresses handed on before.
+  `keep`, so it replaces the addresses handed on before. A family that the
+  new session does not have loses its address, routes and DNS servers: with
+  IPv4 on DHCP and no IPv6 in the new session the update is empty.
 - IPv4 with DHCP: the DHCP client of `<interface>_4` asks for a lease
   again. The modem of the router test (DW5821E) does not answer a renew of
   the old session's lease, so the watch sends udhcpc `USR2` (release) and
@@ -120,6 +122,8 @@ the new session's addresses on while the interface stays up:
   is not there is no error, and one from the config is left alone. When a
   later session has IPv4 again there is no `<interface>_4` to ask for a
   lease, so the watch ends as below and the setup adds it again.
+- No IPv6 in the new session and `dhcpv6` 1: `<interface>_6` is removed in
+  the same way.
 
 When that does not work (the update is refused, DHCP does not get the new
 address, or IPv6 runs on DHCPv6, whose prefix goes to the LAN), or when the

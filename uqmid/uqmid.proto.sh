@@ -130,19 +130,19 @@ uqmid_pin_retries() {
 # the session's addresses of the families the handler sets itself (IPv4
 # with dhcp 0, IPv6 without dhcpv6), as the setup hands them on. It
 # replaces what was handed on before (no keep), so the watch uses it for a
-# new session while the interface stays up. Uses dhcp, dhcpv6,
+# new session while the interface stays up; without any such address it
+# only takes the old ones off. Uses dhcp, dhcpv6,
 # defaultroute, peerdns and zone of the caller.
 uqmid_static_update() {
 	local a4= p4= g4= d4= a6= p6= g6= d6= d
 
-	uqmid_status "$3" || return 1
+	uqmid_status "$3" && [ "$connected" = 1 ] || return 1
 	if [ -z "$dhcpv6" ] || [ "$dhcpv6" = 0 ]; then
 		uqmid_family ipv6 && { a6="$addr"; p6="$prefix"; g6="$gateway"; d6="$dns"; }
 	fi
 	if [ "$dhcp" = 0 ]; then
 		uqmid_family ipv4 && { a4="$addr"; p4="$prefix"; g4="$gateway"; d4="$dns"; }
 	fi
-	[ -n "$a4$a6" ] || return 1
 
 	proto_init_update "$2" 1
 	[ -n "$a6" ] && {

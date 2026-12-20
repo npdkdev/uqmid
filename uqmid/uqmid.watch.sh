@@ -136,8 +136,9 @@ take_in_place() {
 	# DHCPv6 (with the prefix handed to the LAN) is set up again from the start
 	[ -n "$v6" ] && [ -n "$dhcpv6" ] && [ "$dhcpv6" != 0 ] && return 1
 
-	# the families the handler set itself: one update replaces them
-	if { [ -n "$v4" ] && [ "$dhcp" = 0 ]; } || [ -n "$v6" ]; then
+	# the families the handler set itself: one update replaces them, and
+	# takes off the addresses of a family that this session does not have
+	if [ "$dhcp" = 0 ] || [ -z "$dhcpv6" ] || [ "$dhcpv6" = 0 ]; then
 		uqmid_static_update "$interface" "$ifname" "$name" || return 1
 	fi
 	# DHCP: a new lease on the new session
@@ -145,24 +146,26 @@ take_in_place() {
 		new_lease || return 1
 		wait_address "${interface}_4" ipv4-address "$v4" || return 1
 	fi
-	[ -z "$v4" ] && [ "$dhcp" != 0 ] && remove_dhcp_interface
+	[ -z "$v4" ] && [ "$dhcp" != 0 ] && remove_dynamic 4
+	[ -z "$v6" ] && [ -n "$dhcpv6" ] && [ "$dhcpv6" != 0 ] && remove_dynamic 6
 	return 0
 }
 
-# remove_dhcp_interface: the session has no IPv4, so the <interface>_4 that
-# the setup added for the session before goes: its dead address and default
-# route would stay ahead of every other way out. Only a dynamic interface
-# is the setup's. When a later session has IPv4 again, new_lease finds no
-# interface, the watch ends and the setup adds it again.
-remove_dhcp_interface() {
+# remove_dynamic 4|6: the session does not have this IP family, so the
+# <interface>_4 or _6 that the setup added for the session before goes: its
+# dead address and default route would stay ahead of every other way out.
+# Only a dynamic interface is the setup's. When a later session has the
+# family again, the watch ends (new_lease finds no <interface>_4; DHCPv6
+# always starts over) and the setup adds the interface again.
+remove_dynamic() {
 	local dynamic=
 
 	# not there (not added, or removed by something else): nothing to do
-	json_load "$(ubus call "network.interface.${interface}_4" status 2> /dev/null)" 2> /dev/null || return 0
+	json_load "$(ubus call "network.interface.${interface}_$1" status 2> /dev/null)" 2> /dev/null || return 0
 	json_get_var dynamic dynamic
 	[ "$dynamic" = 1 ] || return 0
-	ubus call "network.interface.${interface}_4" remove > /dev/null 2>&1 &&
-		echo "uqmid: $interface has no IPv4, ${interface}_4 removed"
+	ubus call "network.interface.${interface}_$1" remove > /dev/null 2>&1 &&
+		echo "uqmid: $interface has no IPv$1, ${interface}_$1 removed"
 	return 0
 }
 
