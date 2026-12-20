@@ -566,11 +566,11 @@ class NewSession(Proto):
     def restart_flag(self):
         return os.path.exists(os.path.join(self.rundir, "wan.restart"))
 
-    def ifstatus(self, interface, ipv4):
+    def ifstatus(self, interface, ipv4, dynamic=True):
         d = self.env_vars["NETIFD_STATUS_DIR"]
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, interface), "w") as f:
-            json.dump({"up": True, "ipv4-address": [{"address": ipv4, "mask": 30}]}, f)
+            json.dump({"up": True, "dynamic": dynamic, "ipv4-address": [{"address": ipv4, "mask": 30}]}, f)
 
     def test_watch_updates_static_addresses_in_place(self):
         self.setup_ok(self.config(dhcp="0"))
@@ -681,6 +681,103 @@ class NewSession(Proto):
         self.dev.cmd(cmd="drop_session")
         self.assertEqual(p.wait(timeout=20), 0)
         self.assertTrue(self.restart_flag())
+
+    # the families change with the session: <interface>_4 of a session with
+    # IPv4 must not outlive it (router M28C of 2026-12-20: the dead default
+    # route of wwan_4 stayed ahead of every other way out)
+
+    def removed(self):
+        return self.ubus_calls("network.interface.wan_4", "remove")
+
+    def ipv6_updates(self):
+        return [u for u in self.updates()
+                if any(c[0] == "proto_add_ipv6_address" for c in u["calls"])]
+
+    def start_dual_stack(self, dynamic=True, child=True, **options):
+        self.setup_ok(self.config(pdptype="ipv4v6", **options))
+        if child:
+            self.ifstatus("wan_4", "192.0.2.20", dynamic)
+        return self.start_watch(1, watch_options(**options))
+
+    def next_session(self, refuse=None):
+        """The network drops the session; the next one has no <refuse> family."""
+        number = self.status()["session"] + 1
+        self.dev.cmd(cmd="refuse_family", family=refuse)
+        self.dev.cmd(cmd="drop_session")
+        wait_for(lambda: self.status()["connected"] and self.status()["session"] == number,
+                 timeout=15, what="session %d" % number)
+
+    def to_ipv6_only(self):
+        self.next_session(refuse=4)
+        self.assertNotIn("ipv4", self.status())
+        # the setup's update and the watch's
+        wait_for(lambda: len(self.ipv6_updates()) == 2, timeout=15, what="IPv6 handed on")
+        time.sleep(1)
+
+    def check_in_place(self, p, change="(1 -> 2)"):
+        self.assertIsNone(p.poll(), "the watch ended")
+        self.assertFalse(self.restart_flag())
+        self.assertIn(change + ", addresses updated", self.stop_watch(p))
+
+    def test_ipv6_only_after_dual_stack_removes_the_dhcp_interface(self):
+        p = self.start_dual_stack()
+        self.to_ipv6_only()
+        self.assertEqual(len(self.removed()), 1)
+        self.check_in_place(p)
+
+    def test_ipv6_only_keeps_an_interface_of_the_config(self):
+        # a wan_4 that is not dynamic is the user's
+        p = self.start_dual_stack(dynamic=False)
+        self.to_ipv6_only()
+        self.assertEqual(self.removed(), [])
+        self.check_in_place(p)
+
+    def test_ipv6_only_without_the_dhcp_interface(self):
+        # something else removed it before
+        p = self.start_dual_stack(child=False)
+        self.to_ipv6_only()
+        self.assertEqual(self.removed(), [])
+        self.check_in_place(p)
+
+    def test_ipv6_only_with_static_ipv4_removes_nothing(self):
+        # dhcp 0: the handler adds no wan_4
+        p = self.start_dual_stack(dhcp="0")
+        self.to_ipv6_only()
+        self.assertEqual(self.removed(), [])
+        self.check_in_place(p)
+
+    def test_dual_stack_after_dual_stack_keeps_the_dhcp_interface(self):
+        p = self.start_dual_stack()
+        self.next_session()
+        wait_for(lambda: self.ubus_calls("network.interface.wan_4", "renew"), timeout=15)
+        time.sleep(3)
+        self.assertEqual(self.removed(), [])
+        self.check_in_place(p)
+
+    def test_dual_stack_after_ipv6_only_adds_the_dhcp_interface_again(self):
+        p = self.start_dual_stack()
+        self.to_ipv6_only()
+        self.assertEqual(len(self.removed()), 1)
+        self.next_session()
+        # no wan_4 to renew: the watch ends, netifd restarts the interface
+        self.assertEqual(p.wait(timeout=20), 0)
+        self.assertTrue(self.restart_flag())
+        self.assertIn("(2 -> 3), restarting it", self.stop_watch(p))
+        open(self.netifd_log, "w").close()
+        config = self.config(pdptype="ipv4v6")
+        self.assertEqual(self.run_proto("qmi", "teardown", config), 0, self.output)
+        self.setup_ok(config)
+        self.assertEqual([d["name"] for d in self.dynamic()], ["wan_4"])
+        self.assertEqual(self.status()["session"], 3)
+
+    def test_ipv4_only_after_dual_stack_keeps_the_dhcp_interface(self):
+        p = self.start_dual_stack()
+        self.next_session(refuse=6)
+        self.assertNotIn("ipv6", self.status())
+        wait_for(lambda: self.ubus_calls("network.interface.wan_4", "renew"), timeout=15)
+        time.sleep(3)
+        self.assertEqual(self.removed(), [])
+        self.check_in_place(p)
 
     def test_stale_flag_does_not_keep_the_session(self):
         # a flag for another session: the teardown stops as always

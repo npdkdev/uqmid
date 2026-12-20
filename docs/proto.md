@@ -111,6 +111,15 @@ the new session's addresses on while the interface stays up:
   `USR1` (discover), using its pid file `/var/run/udhcpc-<ifname>.pid`;
   without it, it asks netifd for a `renew`. It then waits up to 6 seconds
   for `<interface>_4` to have the session's address.
+- No IPv4 in the new session (the network gave only IPv6) and `dhcp` not 0:
+  the watch removes `<interface>_4` (`ubus call
+  network.interface.<interface>_4 remove`), when its status says `dynamic`.
+  netifd would keep the address and default route of the session before, and
+  that dead route stays ahead of any other IPv4 way out (router of
+  2026-12-20: no IPv4 although the CLAT on IPv6 was up). An interface that
+  is not there is no error, and one from the config is left alone. When a
+  later session has IPv4 again there is no `<interface>_4` to ask for a
+  lease, so the watch ends as below and the setup adds it again.
 
 When that does not work (the update is refused, DHCP does not get the new
 address, or IPv6 runs on DHCPv6, whose prefix goes to the LAN), or when the
@@ -198,4 +207,5 @@ test, and `UQMID_WATCH_INTERVAL` makes the watch look more often.
 `netifd-proto.sh` and handler, `UQMID_UDHCPC_PIDFILE` at a process that
 stands in for udhcpc, `UQMID_WATCH_SETTLE` shortens the wait for the DHCP
 lease, and the `ubus` stand-in answers an interface's `status` from
-`$NETIFD_STATUS_DIR/<interface>` when the test wrote one.
+`$NETIFD_STATUS_DIR/<interface>` when the test wrote one (`remove` deletes
+it; without one the interface is not found, as with ubus).

@@ -145,6 +145,24 @@ take_in_place() {
 		new_lease || return 1
 		wait_address "${interface}_4" ipv4-address "$v4" || return 1
 	fi
+	[ -z "$v4" ] && [ "$dhcp" != 0 ] && remove_dhcp_interface
+	return 0
+}
+
+# remove_dhcp_interface: the session has no IPv4, so the <interface>_4 that
+# the setup added for the session before goes: its dead address and default
+# route would stay ahead of every other way out. Only a dynamic interface
+# is the setup's. When a later session has IPv4 again, new_lease finds no
+# interface, the watch ends and the setup adds it again.
+remove_dhcp_interface() {
+	local dynamic=
+
+	# not there (not added, or removed by something else): nothing to do
+	json_load "$(ubus call "network.interface.${interface}_4" status 2> /dev/null)" 2> /dev/null || return 0
+	json_get_var dynamic dynamic
+	[ "$dynamic" = 1 ] || return 0
+	ubus call "network.interface.${interface}_4" remove > /dev/null 2>&1 &&
+		echo "uqmid: $interface has no IPv4, ${interface}_4 removed"
 	return 0
 }
 
