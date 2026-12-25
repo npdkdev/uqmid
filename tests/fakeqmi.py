@@ -650,17 +650,19 @@ class FakeDevice:
             return False
         return True
 
-    def packet_status(self, client, status, end_reason=None):
+    def packet_status(self, client, status, end_reason=None, verbose=None):
         tlvs = [[0x01, bytes([status, 0]).hex()],
                 [0x12, bytes([self.families.get(client, 4)]).hex()]]
         if end_reason is not None:
             tlvs.append([0x10, struct.pack("<H", end_reason).hex()])
+        if verbose is not None:
+            tlvs.append([0x11, struct.pack("<HH", *verbose).hex()])
         self.indicate(SVC_WDS, WDS_GET_PACKET_SERVICE_STATUS, tlvs, client)
 
-    def end_sessions(self, end_reason=None):
+    def end_sessions(self, end_reason=None, verbose=None):
         for handle, client in list(self.sessions.items()):
             del self.sessions[handle]
-            self.packet_status(client, WDS_PACKET_DISCONNECTED, end_reason)
+            self.packet_status(client, WDS_PACKET_DISCONNECTED, end_reason, verbose)
 
     def indicate(self, service, message, tlvs, client=0xff):
         payload = tlv_bytes(tlvs)
@@ -708,7 +710,9 @@ class FakeDevice:
                     "sessions": {str(h): c for h, c in self.sessions.items()},
                     "families": {str(c): f for c, f in self.families.items()}}
         elif cmd == "drop_session":
-            self.end_sessions(end_reason=to_int(req.get("reason", 2)))
+            verbose = req.get("verbose")
+            self.end_sessions(end_reason=to_int(req.get("reason", 2)),
+                              verbose=None if verbose is None else (to_int(verbose[0]), to_int(verbose[1])))
         elif cmd == "sim_lock":
             blocked = req.get("state") == "puk_required"
             self.sim = {"state": "puk_required" if blocked else "pin_required",
