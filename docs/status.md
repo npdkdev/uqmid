@@ -9,8 +9,8 @@ are in `docs/hardware-test.md`.
 
 GitHub Actions is not used (the owner's account has no Actions). All builds
 and tests run locally, and their results are reported here and in the
-task thread. The workflow file `.github/workflows/ci.yml` from phase 0 is
-still in the tree; whether to keep it is the owner's call.
+task thread. The workflow file from phase 0, `.github/workflows/ci.yml`, was
+removed.
 
 Native build and tests (x86_64, Debian, Python 3.13):
 
