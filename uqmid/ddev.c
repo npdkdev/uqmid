@@ -243,6 +243,64 @@ static void qmi_notify_state(struct ustream *us)
 		qmi->error_cb(qmi, qmi->error_cb_data);
 }
 
+/* a frame in qmi->txq */
+struct qmi_tx {
+	struct list_head list;
+	int len;
+	char data[];
+};
+
+static void qmi_tx_drop(struct qmi_dev *qmi)
+{
+	struct qmi_tx *tx, *tmp;
+
+	list_for_each_entry_safe(tx, tmp, &qmi->txq, list) {
+		list_del(&tx->list);
+		talloc_free(tx);
+	}
+}
+
+/* the ustream wrote what it had: give it the next frame */
+static void qmi_notify_write(struct ustream *us, int bytes)
+{
+	struct qmi_dev *qmi = container_of(us, struct qmi_dev, sf.stream);
+	struct qmi_tx *tx;
+
+	while (!us->w.data_bytes && !us->write_error && !list_empty(&qmi->txq)) {
+		tx = list_first_entry(&qmi->txq, struct qmi_tx, list);
+		list_del(&tx->list);
+		ustream_write(us, tx->data, tx->len, false);
+		talloc_free(tx);
+	}
+}
+
+/* Send one QMUX frame.
+ *
+ * The kernel's cdc-wdm sends every write() as one command and refuses the
+ * next write() with EAGAIN while a command is on its way. The ustream keeps
+ * what was refused and later writes all it has in one write(): two frames
+ * sent while a third was on its way became one command, and the modem
+ * answered neither (Dell DW5821E, 2026-12-26: "Request timed out" whenever
+ * three requests were sent at the same moment). So the ustream never holds
+ * more than one frame; the others wait here until it has written that one. */
+void qmi_device_send(struct qmi_dev *qmi, const void *frame, int len)
+{
+	struct ustream *us = &qmi->sf.stream;
+	struct qmi_tx *tx;
+
+	if (list_empty(&qmi->txq) && !us->w.data_bytes) {
+		ustream_write(us, frame, len, false);
+		return;
+	}
+
+	tx = talloc_size(qmi, sizeof(*tx) + len);
+	if (!tx)
+		return;
+	tx->len = len;
+	memcpy(tx->data, frame, len);
+	list_add_tail(&tx->list, &qmi->txq);
+}
+
 struct qmi_dev *qmi_device_open(struct modem *modem, const char *path)
 {
 	struct qmi_dev *qmi;
@@ -260,8 +318,10 @@ struct qmi_dev *qmi_device_open(struct modem *modem, const char *path)
 
 	us->notify_state = qmi_notify_state;
 	us->notify_read = qmi_notify_read;
+	us->notify_write = qmi_notify_write;
 	ustream_fd_init(&qmi->sf, fd);
 	INIT_LIST_HEAD(&qmi->services);
+	INIT_LIST_HEAD(&qmi->txq);
 	qmi->modem = modem;
 
 	uqmi_ctrl_generate(qmi);
@@ -284,6 +344,7 @@ static void qmi_device_close_cb(struct uloop_timeout *timeout)
 	qmi->ctrl = NULL;
 
 	ustream_free(&qmi->sf.stream);
+	qmi_tx_drop(qmi);
 	close(qmi->sf.fd.fd);
 
 	if (qmi->closing_cb)
@@ -355,6 +416,7 @@ void qmi_device_free(struct qmi_dev *qmi)
 		uqmi_service_drop(qmi->ctrl, QMI_ERROR_DEVICE_GONE);
 
 	ustream_free(&qmi->sf.stream);
+	qmi_tx_drop(qmi);
 	close(qmi->sf.fd.fd);
 	talloc_free(qmi);
 }
