@@ -22,6 +22,14 @@ tests/build-reference.sh              # upstream uqmi 7914da4, test tree only
 cd tests && UQMID_REQUIRE_ALL=1 python3 -m unittest discover
 ```
 
+From a machine that cannot run them (macOS), the same tests on a Linux
+machine over ssh:
+
+```
+scripts/test-builder.sh               # the whole suite on BUILDER (root@opi)
+scripts/test-builder.sh test_wdm      # python3 -m unittest arguments
+```
+
 OpenWrt SDK 24.10.8, `armsr/armv8` (aarch64_generic) and `ramips/mt7621`
 (mipsel_24kc), from downloads.openwrt.org, checked against `sha256sums`:
 
