@@ -17,7 +17,10 @@ from test_session import SessionBase
 
 UBUS_STATUS_INVALID_ARGUMENT = 2
 
-WDS, NAS = 0x01, 0x03
+WDS, DMS, NAS = 0x01, 0x02, 0x03
+DMS_SET_OPERATING_MODE = 0x002e
+# QmiDmsOperatingMode
+OPMODE_ONLINE, OPMODE_LOW_POWER = 0, 1
 WDS_START_NETWORK = 0x0020
 WDS_MODIFY_PROFILE = 0x0028
 WDS_GET_PROFILE_LIST = 0x002a
@@ -28,7 +31,9 @@ NAS_GET_SELECTION = 0x0034
 # start network TLVs
 SN_APN, SN_AUTH, SN_USER, SN_PASS, SN_FAMILY, SN_PROFILE = 0x14, 0x16, 0x17, 0x18, 0x19, 0x31
 # modify profile TLVs
-MP_ID, MP_APN, MP_USER, MP_PASS, MP_AUTH = 0x01, 0x14, 0x1b, 0x1c, 0x1d
+MP_ID, MP_PDP_TYPE, MP_APN, MP_USER, MP_PASS, MP_AUTH = 0x01, 0x11, 0x14, 0x1b, 0x1c, 0x1d
+# QmiWdsPdpType
+PDP_IPV4, PDP_IPV4V6 = 0, 3
 # set system selection preference TLVs
 SEL_MODES, SEL_NETWORK, SEL_PCS_DIGIT = 0x11, 0x16, 0x1a
 
@@ -179,6 +184,89 @@ class Bearers(ConfigureBase):
         self.call("up")
         self.wait_state("LIVE")
         self.assertEqual(self.starts()[FAMILY4][SN_APN], text("second.example"))
+
+    def again(self, cfg):
+        """configure while LIVE, then down and up as an ifup does; gives the
+        modify profile requests of that up"""
+        self.call("configure", cfg)
+        self.call("down")
+        self.wait_state("REGISTERED")
+        self.dev.cmd(cmd="clear_log")
+        self.call("up")
+        self.wait_state("LIVE", timeout=25)
+        return [self.tlvs(e) for e in self.dev.requests(WDS, WDS_MODIFY_PROFILE)]
+
+    def radio_modes(self):
+        """the operating modes uqmid set, in order"""
+        return [self.tlvs(e)[0x01] for e in self.dev.requests(DMS, DMS_SET_OPERATING_MODE)]
+
+    def test_new_ip_type_is_written_at_the_next_up(self):
+        # the modem refuses a family its profile does not have (IP version
+        # mismatch), so the profile follows the config as on a qmi.sh setup
+        self.up({"apn": "internet.example", "pdptype": "ipv4"})
+        mp = self.again({"pdptype": "ipv4v6"})
+        self.assertEqual(len(mp), 1)
+        self.assertEqual(mp[0][MP_ID], "0001")
+        self.assertEqual(mp[0][MP_PDP_TYPE], u8(PDP_IPV4V6))
+        self.assertEqual(sorted(self.starts()), [FAMILY4, FAMILY6])
+        # written before the sessions start
+        order = [e["message"] for e in self.dev.log()
+                 if e["service"] == WDS and e["message"] in (WDS_MODIFY_PROFILE, WDS_START_NETWORK)]
+        self.assertEqual(order[0], WDS_MODIFY_PROFILE)
+
+    def test_new_apn_is_written_at_the_next_up(self):
+        self.up({"apn": "first.example"})
+        mp = self.again({"apn": "second.example"})
+        self.assertEqual(len(mp), 1)
+        self.assertEqual(mp[0][MP_APN], text("second.example"))
+
+    def test_same_values_are_not_written_again(self):
+        self.up({"apn": "internet.example", "pdptype": "ipv4"})
+        self.assertEqual(self.again({"apn": "internet.example", "pdptype": "ipv4"}), [])
+
+    def test_no_apn_clears_the_profile(self):
+        # qmi.sh writes --apn "" too: the network then picks the APN
+        self.up({"pdptype": "ipv4"})
+        mp = self.tlvs(self.dev.requests(WDS, WDS_MODIFY_PROFILE)[0])
+        self.assertEqual(mp[MP_APN], "")
+        self.assertEqual(mp[MP_PDP_TYPE], u8(PDP_IPV4))
+        self.assertNotIn(SN_APN, self.starts()[FAMILY4])
+
+    def test_removed_apn_is_cleared_at_the_next_up(self):
+        self.up({"apn": "first.example"})
+        mp = self.again({"apn": ""})
+        self.assertEqual(len(mp), 1)
+        self.assertEqual(mp[0][MP_APN], "")
+        self.assertNotIn(SN_APN, self.starts()[FAMILY4])
+
+    def test_removed_apn_attaches_again(self):
+        # DW5821E, 2026-12-26: with the APN taken out of the profile while
+        # the modem stayed attached, it refused every start network
+        # (verbose 2/242, null APN disallowed). With that profile and the
+        # radio off and on it worked: the network gives its own APN when
+        # the modem attaches.
+        self.up({"apn": "first.example"})
+        self.again({"apn": ""})
+        self.assertEqual(self.radio_modes(), [u8(OPMODE_LOW_POWER), u8(OPMODE_ONLINE)])
+        watched = ((DMS, DMS_SET_OPERATING_MODE), (WDS, WDS_MODIFY_PROFILE), (WDS, WDS_START_NETWORK))
+        order = [(e["service"], e["message"]) for e in self.dev.log()
+                 if (e["service"], e["message"]) in watched]
+        # radio off, the profile, radio on, the session
+        self.assertEqual(order, list(watched[:2]) + [watched[0], watched[2]])
+
+    def test_new_apn_and_ip_type_leave_the_radio_on(self):
+        # a named APN goes with start network, and the new IP type reached
+        # the network without a new attach (DW5821E, 2026-12-26)
+        self.up({"apn": "first.example", "pdptype": "ipv4"})
+        self.again({"apn": "second.example", "pdptype": "ipv4v6"})
+        self.assertEqual(self.radio_modes(), [])
+
+    def test_no_apn_before_and_after_leaves_the_radio_on(self):
+        # the modem attached without an APN already
+        self.up({"pdptype": "ipv4"})
+        mp = self.again({"pdptype": "ipv4v6"})
+        self.assertEqual(len(mp), 1)
+        self.assertEqual(self.radio_modes(), [])
 
 
 class Refused(ConfigureBase):

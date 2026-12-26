@@ -641,6 +641,32 @@ static int family_of_modified_profile(struct modem *modem)
 	return -1;
 }
 
+/* the APN the config puts into that profile, "" for none; NULL when uqmid
+ * writes no profile */
+const char *modem_fsm_profile_apn(struct modem *modem)
+{
+	int idx = family_of_modified_profile(modem);
+	const char *apn;
+
+	if (idx < 0)
+		return NULL;
+	apn = family_apn(modem, idx);
+	return apn ? apn : "";
+}
+
+/* Write the config into the modem's first 3GPP profile. Stale again when
+ * the answer is an error, or configure changes it while this is on its way. */
+static int write_profile(struct modem *modem, struct qmi_service *wds)
+{
+	modem->profile_stale = false;
+	if (!tx_wds_modify_profile(modem, wds, wds_modify_profile_cb, modem->qmi->wds.profile_id,
+				   family_apn(modem, family_of_modified_profile(modem)), modem->config.pdp_type,
+				   modem->config.username, modem->config.password))
+		return 0;
+	modem->profile_stale = true;
+	return 1;
+}
+
 static void modem_st_configure_modem_onenter(struct osmo_fsm_inst *fi, uint32_t old_state)
 {
 	struct modem *modem = fi->priv;
@@ -648,6 +674,8 @@ static void modem_st_configure_modem_onenter(struct osmo_fsm_inst *fi, uint32_t 
 
 	/* configured profiles are used as the modem keeps them */
 	if (family_of_modified_profile(modem) < 0) {
+		modem->profile_stale = false;
+		modem->attach_stale = false;
 		osmo_fsm_inst_state_chg(fi, MODEM_ST_CONFIGURE_KERNEL, T_DEFAULT_S, 0);
 		return;
 	}
@@ -673,12 +701,14 @@ static void modem_st_configure_modem(struct osmo_fsm_inst *fi, uint32_t event, v
 			uqmid_modem_set_last_error(modem, "Modem has no 3GPP profile");
 			osmo_fsm_inst_state_chg(fi, MODEM_ST_FAILED, 0, 0);
 		} else {
-			tx_wds_modify_profile(modem, wds, wds_modify_profile_cb, modem->qmi->wds.profile_id,
-					      family_apn(modem, family_of_modified_profile(modem)),
-					      modem->config.pdp_type, modem->config.username, modem->config.password);
+			/* the radio is off: the modem attaches with this profile */
+			modem->attach_stale = false;
+			write_profile(modem, wds);
 		}
 		break;
 	case MODEM_EV_RX_MODIFIED_PROFILE:
+		if (data)
+			modem->profile_stale = true;
 		/* configure the physical kernel interface */
 		osmo_fsm_inst_state_chg(fi, MODEM_ST_CONFIGURE_KERNEL, T_DEFAULT_S, 0);
 		break;
@@ -1322,16 +1352,11 @@ static void wds_packet_service_ind_cb(struct qmi_service *service, struct qmi_ms
 		modem_check_soon(modem);
 }
 
-static void modem_st_start_iface_onenter(struct osmo_fsm_inst *fi, uint32_t old_state)
+/* start the session of every wanted family */
+static void start_bearers(struct modem *modem)
 {
-	struct modem *modem = fi->priv;
 	struct qmi_wds_set_ip_family_request family_req = {};
 	int idx;
-
-	modem_bearer_clear(modem);
-	for (idx = 0; idx < __MODEM_BEARER_MAX; idx++)
-		modem->bearer[idx].wanted = family_wanted(modem, idx);
-	modem->starts_pending = 0;
 
 	for (idx = 0; idx < __MODEM_BEARER_MAX; idx++) {
 		struct qmi_service *wds;
@@ -1350,6 +1375,42 @@ static void modem_st_start_iface_onenter(struct osmo_fsm_inst *fi, uint32_t old_
 		if (tx_wds_set_ip_family(modem, wds, &family_req, wds_set_ip_family_cb))
 			wds_start_bearer(modem, idx);
 	}
+}
+
+static void modem_st_start_iface_onenter(struct osmo_fsm_inst *fi, uint32_t old_state)
+{
+	struct modem *modem = fi->priv;
+	struct qmi_service *wds = uqmi_service_find_or_init(modem->qmi, QMI_SERVICE_WDS);
+	int idx;
+
+	modem_bearer_clear(modem);
+	for (idx = 0; idx < __MODEM_BEARER_MAX; idx++)
+		modem->bearer[idx].wanted = family_wanted(modem, idx);
+	modem->starts_pending = 0;
+
+	/* CONFIGURE_MODEM wrote the profile before this config (qmi.sh writes
+	 * it on every setup): the modem refuses a family the profile lacks,
+	 * and a session without an APN uses the profile's */
+	if (modem->profile_stale && family_of_modified_profile(modem) >= 0) {
+		/* DW5821E, 2026-12-26: with the APN taken out of the profile and
+		 * the modem still attached, every start network was refused
+		 * (verbose 2/242, null APN disallowed); with the radio off and on
+		 * the network gave its own. The bring-up from POWEROFF does that
+		 * and writes the profile on its way. */
+		if (modem->attach_stale) {
+			modem_log(modem, LOGL_INFO, "The APN was removed: radio off and on for the network's own");
+			osmo_fsm_inst_state_chg(fi, MODEM_ST_POWEROFF, 3, 0);
+			return;
+		}
+		if (!modem->qmi->wds.profile_id) {
+			tx_wds_get_profile_list(modem, wds, wds_get_profile_list_cb);
+			return;
+		}
+		if (!write_profile(modem, wds))
+			return;
+	}
+
+	start_bearers(modem);
 }
 
 /* every wanted family answered: go LIVE with what came up */
@@ -1393,6 +1454,25 @@ static void modem_st_start_iface(struct osmo_fsm_inst *fi, uint32_t event, void 
 	int idx = (long) data;
 	struct modem_bearer *bearer;
 	bool disable_autoconnect = true;
+
+	/* the profile is written before the sessions start; data is the error */
+	switch (event) {
+	case MODEM_EV_RX_GET_PROFILE_LIST:
+		if (data) {
+			modem_log(modem, LOGL_ERROR, "No 3GPP profile to put the APN in");
+			uqmid_modem_set_last_error(modem, "Modem has no 3GPP profile");
+			osmo_fsm_inst_state_chg(fi, MODEM_ST_FAILED, 0, 0);
+		} else if (write_profile(modem, uqmi_service_find_or_init(modem->qmi, QMI_SERVICE_WDS))) {
+			start_bearers(modem);
+		}
+		return;
+	case MODEM_EV_RX_MODIFIED_PROFILE:
+		/* go on with the profile as it is: start network names the error */
+		if (data)
+			modem->profile_stale = true;
+		start_bearers(modem);
+		return;
+	}
 
 	if (idx < 0 || idx >= __MODEM_BEARER_MAX)
 		return;
@@ -1968,10 +2048,13 @@ static const struct osmo_fsm_state modem_states[] = {
 	[MODEM_ST_START_IFACE] = {
 		.in_event_mask = S(MODEM_EV_RX_SUCCEED)
 				 | S(MODEM_EV_RX_FAILED)
+				 | S(MODEM_EV_RX_GET_PROFILE_LIST)
+				 | S(MODEM_EV_RX_MODIFIED_PROFILE)
 				 | S(MODEM_EV_RX_STARTED)
 				 | S(MODEM_EV_RX_STOPPED)
 				 | S(MODEM_EV_RX_PACKET_DISCONNECTED),
-		.out_state_mask = S(MODEM_ST_LIVE) | S(MODEM_ST_REGISTERED) | LIFECYCLE_STATES,
+		.out_state_mask = S(MODEM_ST_LIVE) | S(MODEM_ST_REGISTERED) | S(MODEM_ST_POWEROFF) |
+				  S(MODEM_ST_FAILED) | LIFECYCLE_STATES,
 		.name = "START_IFACE",
 		.action = modem_st_start_iface,
 		.onenter = modem_st_start_iface_onenter,

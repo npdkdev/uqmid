@@ -116,8 +116,9 @@ int tx_wds_modify_profile(struct modem *modem, struct qmi_service *wds, request_
 	profile_req.data.profile_identifier.profile_index = profile;
 	qmi_set(&profile_req, pdp_type, pdp_type);
 
-	if (apn)
-		profile_req.data.apn_name = (char *)apn;
+	/* no APN is written as none, as qmi.sh's --apn "": the profile's old
+	 * one would be used by a session started without an APN */
+	profile_req.data.apn_name = (char *)(apn ? apn : "");
 	if (username)
 		profile_req.data.username = (char *)username;
 	if (password)

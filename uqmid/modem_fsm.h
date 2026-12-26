@@ -74,5 +74,6 @@ _Static_assert(_MODEM_EV_MAX <= 32, "too many modem FSM events");
 struct modem;
 void modem_fsm_start(struct modem *modem);
 struct osmo_fsm_inst *modem_fsm_alloc(struct modem *modem);
+const char *modem_fsm_profile_apn(struct modem *modem);
 
 #endif /* __UQMID_MODEM_FSM_H */

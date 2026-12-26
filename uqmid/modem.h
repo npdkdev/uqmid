@@ -182,6 +182,14 @@ struct modem {
 	unsigned int backoff;
 	/* a reconnect timer runs in REGISTERED */
 	bool reconnect_pending;
+	/* configure changed what the modem's profile holds since it was
+	 * written: the next session start writes it first */
+	bool profile_stale;
+	/* configure took the APN out of that profile while the radio was on.
+	 * Without one the network gives its own, and it does that when the
+	 * modem attaches: the next session start has the radio off and on
+	 * around the profile */
+	bool attach_stale;
 	/* the modem said it is not registered since the last session: when
 	 * it registers again, a waiting reconnect starts at once */
 	bool service_lost;
