@@ -93,6 +93,10 @@ struct qmi_dev {
 	struct qmi_service *ctrl;
 	struct modem *modem;
 
+	/* frames that wait for the one before them to be written
+	 * (qmi_device_send()) */
+	struct list_head txq;
+
 	bool is_mbim;
 
 	struct {
@@ -118,6 +122,7 @@ struct qmi_dev {
 extern bool uqmid_test_mode;
 
 struct qmi_dev *qmi_device_open(struct modem *modem, const char *path);
+void qmi_device_send(struct qmi_dev *qmi, const void *frame, int len);
 void qmi_device_forget_services(struct qmi_dev *qmi, int ret);
 void qmi_device_free(struct qmi_dev *qmi);
 void qmi_device_close(struct qmi_dev *qmi, int timeout_ms);

@@ -178,7 +178,7 @@ _service_send_request(struct qmi_service *service, struct qmi_request *req)
 
 	dump_packet("Send packet", msg, len);
 	gsmtap_send(service->qmi->modem, msg, len);
-	ustream_write(&service->qmi->sf.stream, (void *) msg, len, false);
+	qmi_device_send(service->qmi, msg, len);
 }
 
 /* send out all queued requests */
