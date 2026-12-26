@@ -186,7 +186,19 @@ How `up` uses them, in this order (as `qmi.sh` does with uqmi):
    APN of that family, `pdptype`, `username`, `password`, `auth` and
    `roaming`; when every family has a configured profile, no profile is
    read or written. `roaming` therefore applies only through the profile
-   uqmid writes.
+   uqmid writes. No APN is written as an empty one (as `qmi.sh` does with
+   `--apn ""`), so the network picks it; the profile's old APN would be
+   used otherwise, since start network then names none. The profile is
+   written once when the modem is brought up, and again before the
+   sessions of the next `up` when `configure` changed one of these values
+   since: the modem refuses a family the profile does not have
+   (`IP version mismatch`). An `up` with the same values writes nothing.
+   When `configure` took the APN out of the profile, that `up` also has the
+   radio off and on around the profile (the bring-up from `poweroff`, so
+   the modem registers again): the network gives its own APN when the
+   modem attaches, and a DW5821E that stayed attached refused every start
+   network (verbose reason 2/242, null APN disallowed; 2026-12-26). A new
+   named APN or IP type leaves the radio on.
 2. Network modes (state `poweron`): set system selection preference with
    the mode preference. A refusal is logged and uqmid goes on, as `qmi.sh`
    does.

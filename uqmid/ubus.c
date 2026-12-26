@@ -440,6 +440,12 @@ static void config_set_string(struct modem *modem, char **field, struct blob_att
 		*field = talloc_strdup(modem, value);
 }
 
+/* configure gives another value than the one stored ("" is none) */
+static bool config_string_differs(const char *stored, struct blob_attr *attr)
+{
+	return attr && strcmp(stored ? stored : "", blobmsg_get_string(attr));
+}
+
 static int config_pdp_type(const char *value, uint8_t *pdp_type)
 {
 	if (!*value || !strcmp(value, "ipv4"))
@@ -555,6 +561,9 @@ static int modem_configure(struct ubus_context *ctx, struct ubus_object *obj, st
 	struct modem *modem = container_of(obj, struct modem, ubus);
 	struct blob_attr *tb[__CFG_MAX];
 	struct modem_config cfg = modem->config;
+	const struct modem_config *old = &modem->config;
+	const char *profile_apn = modem_fsm_profile_apn(modem);
+	bool profile_stale, had_apn = profile_apn && *profile_apn;
 	unsigned int i;
 
 	blobmsg_parse(modem_configure_policy, __CFG_MAX, tb, blob_data(msg), blob_len(msg));
@@ -586,6 +595,17 @@ static int modem_configure(struct ubus_context *ctx, struct ubus_object *obj, st
 	if (tb[CFG_TIMEOUT] && (cfg.timeout = blobmsg_get_u32(tb[CFG_TIMEOUT])) > 86400)
 		return UBUS_STATUS_INVALID_ARGUMENT;
 
+	/* what tx_wds_modify_profile writes, compared before the strings are
+	 * replaced */
+	profile_stale = cfg.pdp_type != old->pdp_type || cfg.profile != old->profile ||
+			cfg.v6profile != old->v6profile || cfg.auth_set != old->auth_set ||
+			(cfg.auth_set && cfg.auth != old->auth) ||
+			(tb[CFG_ROAMING] && blobmsg_get_bool(tb[CFG_ROAMING]) != old->roaming) ||
+			config_string_differs(old->apn, tb[CFG_APN]) ||
+			config_string_differs(old->v6apn, tb[CFG_V6APN]) ||
+			config_string_differs(old->username, tb[CFG_USERNAME]) ||
+			config_string_differs(old->password, tb[CFG_PASSWORD]);
+
 	for (i = 0; i < ARRAY_SIZE(config_strings); i++)
 		config_set_string(modem, (char **)((char *)&cfg + config_strings[i].offset), tb[config_strings[i].attr]);
 
@@ -596,6 +616,12 @@ static int modem_configure(struct ubus_context *ctx, struct ubus_object *obj, st
 	if (tb[CFG_MTU])
 		cfg.mtu = blobmsg_get_u32(tb[CFG_MTU]);
 	modem->config = cfg;
+	if (profile_stale)
+		modem->profile_stale = true;
+	/* the profile had an APN and now has none: see attach_stale */
+	profile_apn = modem_fsm_profile_apn(modem);
+	if (had_apn && profile_apn && !*profile_apn)
+		modem->attach_stale = true;
 
 	if (uqmid_modem_configured(modem, (cfg.pin && (tb[CFG_PIN] || tb[CFG_PINCODE])) ||
 					  (cfg.puk && tb[CFG_PUK])))
