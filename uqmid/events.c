@@ -24,6 +24,7 @@
 
 #include "qmi-message.h"
 #include "qmi-errors.h"
+#include "qmi-enums-nas.h"
 
 #include "uqmid.h"
 #include "logging.h"
@@ -101,7 +102,7 @@ const struct blobmsg_policy uqmid_events_policy[__EVENTS_ARG_MAX] = {
 static const char * const names[] = {
 	[SUB_SIGNAL] = "signal",
 	[SUB_SMS_NEW] = "sms_new",
-	"state", "sim", "serving_system", "packet_service",
+	"state", "sim", "serving_system", "packet_service", "address",
 	"nmea",
 };
 
@@ -168,8 +169,9 @@ static void event_from_uqmi(struct modem *modem, const char *event, const char *
 /* The serving system indication has the TLVs of the "get serving system"
  * answer up to 0x18; from 0x19 on the numbers differ. uqmi prints 0x01,
  * 0x10 and 0x12: pass on what is below 0x19. Returns the registration state
- * (the first byte of TLV 0x01), -1 without it. */
-int uqmid_events_serving_system(struct modem *modem, struct qmi_msg *msg)
+ * (the first byte of TLV 0x01), -1 without it; ps_attach gets the packet
+ * switched attach state (its third byte), 0 (unknown) without it. */
+int uqmid_events_serving_system(struct modem *modem, struct qmi_msg *msg, uint8_t *ps_attach)
 {
 	unsigned int len = le16_to_cpu(msg->svc.tlv_len);
 	unsigned int hdr = offsetof(struct qmi_msg, svc.tlv);
@@ -178,7 +180,9 @@ int uqmid_events_serving_system(struct modem *modem, struct qmi_msg *msg)
 	struct tlv *tlv;
 	uint16_t out = 0;
 	uint8_t *state = find_tlv(msg, 0x01, 1);
+	uint8_t *attach = find_tlv(msg, 0x01, 3);
 
+	*ps_attach = attach ? attach[2] : QMI_NAS_ATTACH_STATE_UNKNOWN;
 	copy = talloc_size(NULL, hdr + len);
 	if (copy) {
 		memcpy(copy, msg, hdr);

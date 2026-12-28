@@ -84,6 +84,10 @@ struct modem_bearer {
 	bool restart;
 	/* QMI error of the last start network, 0 on success */
 	int start_err;
+	/* ... which was refused because the modem had no service yet */
+	bool no_service;
+	/* starts again after such a refusal, see modem_start_done */
+	uint8_t retries;
 	uint32_t handle;
 	/* from get current settings; ss_family is 0 until they arrived */
 	struct sockaddr_storage addr;
@@ -193,6 +197,20 @@ struct modem {
 	/* the modem said it is not registered since the last session: when
 	 * it registers again, a waiting reconnect starts at once */
 	bool service_lost;
+	/* seconds REREGISTER has waited for the attach */
+	unsigned int rereg_waited;
+	/* the modem took the attach: from now on "attached" is the new one */
+	bool rereg_attaching;
+	/* the modem refused the attach, the timer asks again */
+	bool rereg_refused;
+	/* reregister sent its detach: a session that ends now starts again,
+	 * also without autoconnect */
+	bool rereg_detaching;
+	/* reregister took the radio off: it goes on again without up, too */
+	bool rereg_radio;
+	/* the last start failed without service: the next "registered" starts
+	 * again, but not over and over, see modem_start_done */
+	bool start_no_service;
 	/* seconds NETSEARCH has polled while up asked, for config.timeout */
 	uint32_t netsearch_waited;
 
@@ -241,6 +259,9 @@ bool uqmid_modem_node_is_qmi(const struct modem *modem, char *driver, size_t len
 int uqmid_modem_reachable(struct modem *modem);
 int uqmid_modem_up(struct modem *modem);
 int uqmid_modem_down(struct modem *modem);
+/* ret: 0, or the modem's error or < 0 without an answer */
+typedef void (*uqmid_modem_reregister_cb)(void *data, int ret);
+int uqmid_modem_reregister(struct modem *modem, uqmid_modem_reregister_cb cb, void *cb_data);
 int uqmid_modem_open(struct modem *modem);
 void uqmid_modem_close(struct modem *modem);
 void uqmid_modem_set_last_error(struct modem *modem, const char *error);

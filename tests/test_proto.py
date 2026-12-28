@@ -653,6 +653,32 @@ class NewSession(Proto):
         self.assertEqual(self.ubus_calls("network.interface.wan_4", "renew"), [])
         self.assertIn("addresses updated", self.stop_watch(p))
 
+    def test_watch_asks_for_the_lease_before_ipv6_is_up(self):
+        # router test of 2026-12-28: IPv6 came 0.5 s after IPv4, and the
+        # lease was asked for only then
+        self.setup_ok(self.config(pdptype="ipv4v6"))
+        signals = self.fake_udhcpc()
+        self.ifstatus("wan_4", "192.0.2.20")
+        p = self.start_watch(1, watch_options(), interval="60")
+        time.sleep(0.5)
+        self.dev.cmd(cmd="hold_family", family=6)
+        self.dev.cmd(cmd="drop_session")
+
+        def received():
+            if not os.path.exists(signals):
+                return []
+            with open(signals) as f:
+                return f.read().split()
+        wait_for(lambda: sorted(received()) == ["USR1", "USR2"], timeout=10, what="the lease asked for")
+        self.assertFalse(self.status()["connected"])
+        updates = len(self.ipv6_updates())
+        self.dev.cmd(cmd="hold_family")
+        wait_for(lambda: len(self.ipv6_updates()) > updates, timeout=10, what="IPv6 handed on")
+        time.sleep(3)
+        # once for the session, not again with IPv6
+        self.assertEqual(sorted(received()), ["USR1", "USR2"])
+        self.check_in_place(p)
+
     def test_watch_renews_through_netifd_without_udhcpc(self):
         self.setup_ok(self.config())
         p = self.start_watch(1, watch_options())

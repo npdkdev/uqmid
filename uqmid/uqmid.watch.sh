@@ -82,15 +82,18 @@ listen_start() {
 	fifo="$rundir/$interface.watch.$$"
 	rm -f "$fifo"
 	mkfifo "$fifo" || { fifo=; return 1; }
-	ubus listen "uqmid.modem.$name.session" "uqmid.modem.$name.state" > "$fifo" 2> /dev/null &
+	ubus listen "uqmid.modem.$name.session" "uqmid.modem.$name.state" \
+		"uqmid.modem.$name.address" > "$fifo" 2> /dev/null &
 	listener=$!
 	exec 3< "$fifo"
 }
 
-# waits for an event or $interval seconds; without a listener it sleeps
+# waits for an event or $interval seconds; without a listener it sleeps.
+# event is the event's line, empty without one
 wait_a_while() {
+	event=
 	if [ -n "$listener" ]; then
-		read -t "$interval" -r _ <&3 && return 0
+		read -t "$interval" -r event <&3 && return 0
 		# busybox read gives 1 both for the timeout and for the end of
 		# the listener's output: a listener that ended leaves the sleep
 		alive "$listener" && return 0
@@ -143,7 +146,7 @@ take_in_place() {
 	fi
 	# DHCP: a new lease on the new session
 	if [ -n "$v4" ] && [ "$dhcp" != 0 ]; then
-		new_lease || return 1
+		[ "$leased" = "$1" ] || new_lease || return 1
 		wait_address "${interface}_4" ipv4-address "$v4" || return 1
 	fi
 	[ -z "$v4" ] && [ "$dhcp" != 0 ] && remove_dynamic 4
@@ -185,8 +188,38 @@ new_lease() {
 	ubus call "network.interface.${interface}_4" renew > /dev/null 2>&1
 }
 
+# early_lease <address event>: IPv4 of the next session is up while IPv6 is
+# still starting (0.5 s later on the DW5821E): ask for the lease now, so
+# IPv4 does not wait for IPv6. take_in_place then does the rest.
+early_lease() {
+	local next= family=
+
+	[ -n "$in_place" ] && [ "$dhcp" != 0 ] || return 0
+	json_load "$1" 2> /dev/null && json_select "uqmid.modem.$name.address" 2> /dev/null || return 0
+	json_get_var family family
+	json_get_var next session
+	[ "$family" = ipv4 ] && [ -n "$next" ] && [ "$next" != "$handed" ] && new_lease && leased="$next"
+}
+
+# the session whose lease early_lease asked for
+leased=
 listen_start
 while wait_a_while; do
+	case "$event" in
+	*"uqmid.modem.$name.address"*)
+		early_lease "$event"
+		continue
+		;;
+	*"uqmid.modem.$name.state"*)
+		# nothing to hand on before live; reading status for each of
+		# these would only delay the address event behind them. A new
+		# start needs its own lease, also under the same number.
+		case "$event" in
+		*'"state":"live"'*|*'"state": "live"'*) ;;
+		*) leased=; continue ;;
+		esac
+		;;
+	esac
 	json_load "$(ubus call "uqmid.modem.$name" status 2> /dev/null)" 2> /dev/null || continue
 	state=
 	connected=

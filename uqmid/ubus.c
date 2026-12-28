@@ -29,6 +29,7 @@
 #include <libubus.h>
 #include <talloc.h>
 
+#include "qmi-errors.h"
 #include "uqmid.h"
 #include "logging.h"
 #include "modem.h"
@@ -303,6 +304,17 @@ void uqmid_ubus_packet_service_event(struct modem *modem, bool connected, int ip
 		blobmsg_add_u32(&ev_fields, "verbose_reason", verbose_reason);
 	}
 	uqmid_ubus_modem_event(modem, "packet_service", ev_fields.head);
+}
+
+/* a family is up while the other one is still starting; the session number
+ * is the one the session gets once both answered */
+void uqmid_ubus_address_event(struct modem *modem, int ip_family, const char *address)
+{
+	blob_buf_init(&ev_fields, 0);
+	blobmsg_add_string(&ev_fields, "family", ip_family == 6 ? "ipv6" : "ipv4");
+	blobmsg_add_string(&ev_fields, "address", address);
+	blobmsg_add_u32(&ev_fields, "session", modem->session + 1);
+	uqmid_ubus_modem_event(modem, "address", ev_fields.head);
 }
 
 void uqmid_ubus_session_event(struct modem *modem, const char *reason)
@@ -735,6 +747,68 @@ static int modem_status(struct ubus_context *ctx, struct ubus_object *obj, struc
 	return UBUS_STATUS_OK;
 }
 
+static void modem_reregister_cb(void *data, int ret)
+{
+	struct ubus_request_data *req = data;
+	int status;
+
+	switch (ret) {
+	case 0:
+		status = UBUS_STATUS_OK;
+		break;
+	case QMI_ERROR_TIMEOUT:
+		status = UBUS_STATUS_TIMEOUT;
+		break;
+	case QMI_ERROR_DEVICE_GONE:
+		status = UBUS_STATUS_CONNECTION_FAILED;
+		break;
+	case QMI_PROTOCOL_ERROR_INVALID_QMI_COMMAND:
+	case QMI_PROTOCOL_ERROR_NOT_SUPPORTED:
+		status = UBUS_STATUS_NOT_SUPPORTED;
+		break;
+	default:
+		status = UBUS_STATUS_UNKNOWN_ERROR;
+		break;
+	}
+	ubus_complete_deferred_request(ubus_ctx, req, status);
+	free(req);
+}
+
+static int modem_reregister(struct ubus_context *ctx, struct ubus_object *obj, struct ubus_request_data *req,
+			    const char *method, struct blob_attr *msg)
+{
+	struct modem *modem = container_of(obj, struct modem, ubus);
+	struct ubus_request_data *new_req = calloc(1, sizeof(*req));
+	int ret;
+
+	if (!new_req)
+		return UBUS_STATUS_NO_MEMORY;
+
+	/* on success the callback answers, maybe before this returns */
+	ubus_defer_request(ctx, req, new_req);
+	ret = uqmid_modem_reregister(modem, modem_reregister_cb, new_req);
+	if (!ret)
+		return UBUS_STATUS_OK;
+
+	switch (ret) {
+	case -ENODEV:
+		ret = UBUS_STATUS_CONNECTION_FAILED;
+		break;
+	case -EINVAL:
+		ret = UBUS_STATUS_INVALID_ARGUMENT;
+		break;
+	case -ENOENT:
+		ret = UBUS_STATUS_NOT_SUPPORTED;
+		break;
+	default:
+		ret = UBUS_STATUS_UNKNOWN_ERROR;
+		break;
+	}
+	ubus_complete_deferred_request(ctx, new_req, ret);
+	free(new_req);
+	return UBUS_STATUS_OK;
+}
+
 static void modem_get_opmode_cb(void *data, int opmode_err, int opmode)
 {
 	struct ubus_request_data *req = data;
@@ -880,6 +954,7 @@ static struct ubus_method modem_instance_object_methods[] = {
 	UBUS_METHOD("configure", modem_configure, modem_configure_policy),
 	UBUS_METHOD_NOARG("up", modem_up),
 	UBUS_METHOD_NOARG("down", modem_down),
+	UBUS_METHOD_NOARG("reregister", modem_reregister),
 	UBUS_METHOD_NOARG("status", modem_status),
 	UBUS_METHOD_NOARG("remove", modem_remove),
 	UBUS_METHOD_NOARG("opmode", modem_get_opmode),
