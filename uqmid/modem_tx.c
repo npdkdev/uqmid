@@ -140,6 +140,26 @@ int tx_wds_modify_profile(struct modem *modem, struct qmi_service *wds, request_
 	return uqmi_service_send_msg(wds, req);
 }
 
+/* attach to the packet switched domain, or detach from it, with the radio on */
+int tx_nas_attach_detach(struct modem *modem, struct qmi_service *nas, request_cb cb, uint8_t action, void *cb_data)
+{
+	struct qmi_request *req = talloc_zero(nas, struct qmi_request);
+	struct qmi_msg *msg = talloc_zero_size(req, 1024);
+	struct qmi_nas_attach_detach_request attach_req = {};
+
+	qmi_set(&attach_req, action, action);
+	if (qmi_set_nas_attach_detach_request(msg, &attach_req)) {
+		LOG_ERROR("Failed to encode attach detach request");
+		talloc_free(req);
+		return 1;
+	}
+
+	req->msg = msg;
+	req->cb = cb;
+	req->cb_data = cb_data;
+	return uqmi_service_send_msg(nas, req);
+}
+
 /* the family's APN and the configured credentials go with the profile index,
  * as qmi.sh passes them to uqmi --start-network */
 int tx_wds_start_network(struct modem *modem, struct qmi_service *wds, request_cb cb, uint8_t profile_idx,

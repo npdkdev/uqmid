@@ -131,6 +131,7 @@ Kept from upstream uqmid. No arguments, no reply.
 | `registered` | registered, no data session |
 | `start_iface` | data session coming up |
 | `live` | data session up |
+| `reregister` | `reregister` detached the modem; attaching again (at most 16 seconds, then the radio goes off and on); then `registered` |
 | `stop_iface` | `down` sent the stop of the session, waiting for the modem's answer (at most 10 seconds); then `registered` |
 | `failed` | gave up, see `reason` / `last_error` |
 | `destroy` | being removed |
@@ -273,6 +274,29 @@ uqmid starts it again after 1, 2, 4, ... seconds (at most 64) while
 `registered` with `last_error` set (`"Connection lost"` after a drop) until
 the next `up`.
 
+### `reregister`
+
+Registers with the network again while the radio stays on: the modem
+detaches (QMI NAS "Attach Detach") and attaches again, and uqmid starts the
+data session as soon as it is attached. The registration, the session and
+the addresses are new. Without `up` only the registration is new. No
+arguments.
+
+```
+ubus call uqmid.modem.wwan reregister
+```
+Reply: none, once the modem answered the detach. It fails with
+`INVALID_ARGUMENT` while the modem is not registered (`status` says none of
+`registered`, `start_iface`, `live`), with `NOT_SUPPORTED` when the modem
+does not know the message and `UNKNOWN_ERROR` when it refuses it (the session
+stays as it is), and with `CONNECTION_FAILED` while it is `gone`. `TIMEOUT`
+means that the modem did not answer; uqmid sees to it that it is attached
+all the same.
+
+A detached modem does not attach by itself. An attach that the modem refuses
+is sent again every second. When the modem is not attached after 8 seconds
+uqmid asks once more, and after 16 seconds it takes the radio off and on.
+
 ### `status`
 
 No arguments. The data session as the protocol handler needs it.
@@ -331,8 +355,10 @@ settings"`); a check without answer is left for the next one.
 
 With `pdptype` `ipv4v6` uqmid runs one session per family, IPv4 on its
 main WDS client and IPv6 on a second one. The modem goes `live` when at
-least one family started; a family that did not start stays down until the
-next start and `last_error` names it (`"IPv6: Call failed"`). When the
+least one family started. A family that was refused because the modem had no
+service yet (verbose reason 3/2001) while the other one came up is started
+again, up to 3 times, before that. Any other family that did not start stays
+down until the next start and `last_error` names it (`"IPv6: Call failed"`). When the
 network drops either family, both are stopped and started again as one
 session (reconnect rules under `up`, `down`). `uptime` is
 seconds since the session came up. `last_error` is the last QMI error text
@@ -834,12 +860,13 @@ Sent with `ubus send` as `uqmid.modem.<name>.<event>`. Every event has
 | `sim` | SIM state changes | `name`, `state` (`ready`, `pin_required`, `puk_required`, `absent`, `error`), `pin_retries`, `puk_retries`; sent when `state` changes |
 | `serving_system` | NAS serving system indication | same fields as `nas_get_serving_system`: `registration`, `radio_interface`, `plmn_mcc`, `plmn_mnc`, `plmn_description`, `roaming` (each only when the modem sent it) |
 | `packet_service` | WDS packet service status indication | `name`, `connected` (bool), `family` (`ipv4`/`ipv6`), `reason` (QMI call end reason number, 0 when connected), `verbose_type` and `verbose_reason` (the modem's detailed cause: QmiWdsVerboseCallEndReasonType, e.g. 3 call manager or 6 3GPP, and its reason; only on a disconnect that carries one) |
+| `address` | a family is up while the other one of `ipv4v6` is still starting (`status` waits for both) | `name`, `family` (`ipv4`/`ipv6`), `address`, `session` (the number the session gets) |
 | `session` | a session is ready (its addresses read) or the modem changed its settings (see `status`) | `name`, `session` (the new number), `reason` (`started` or `changed`) |
 | `signal` | NAS signal info indication (subscription) | same fields as `nas_get_signal_info`: `type` and its values; with LTE and 5G NR at once (EN-DC), `value`: the array of both, as `nas_get_signal_info` replies |
 | `sms_new` | WMS event report with a new message (subscription) | `storage` (`sim` or `me`, the names of uqmi's `--storage`), `index` (int, for `wms_get_message`) |
 | `nmea` | LOC NMEA indication, while LOC is started with `loc_start` (see service note `loc`) | `sentence` |
 
-`state`, `sim`, `serving_system`, `packet_service` and `session` are always sent,
+`state`, `sim`, `serving_system`, `packet_service`, `address` and `session` are always sent,
 `nmea` while LOC is started. `signal` and `sms_new` only while somebody is
 subscribed (see `subscribe_indications`).
 

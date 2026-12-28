@@ -51,6 +51,17 @@
 #define T_CHECK_SOON_S 3
 /* STOP_IFACE waits this long for the stop network answers */
 #define T_STOP_IFACE_S 10
+/* REREGISTER asks this often whether the modem is attached (its indication
+ * comes sooner; an attach the modem refused is sent again then), attaches
+ * once more after the second time, and takes the radio off and on after the
+ * third */
+#define T_REREGISTER_POLL_S 1
+#define T_REREGISTER_AGAIN_S 8
+#define T_REREGISTER_MAX_S 16
+/* starts of a family that had no service, while the other one came up */
+#define START_RETRIES_MAX 3
+/* a start without service is tried again on "registered" up to this backoff */
+#define T_NO_SERVICE_BACKOFF_S 4
 #define QMI_WDA_SET_DATA_FORMAT 0x0020
 
 /* Timeout number */
@@ -501,7 +512,7 @@ static void modem_st_poweroff(struct osmo_fsm_inst *fi, uint32_t event, void *da
 		break;
 	case MODEM_EV_RX_POWEROFF:
 		/* the radio is off: go on once up asks for a session */
-		if (modem->want_up && modem->config.configured)
+		if ((modem->want_up || modem->rereg_radio) && modem->config.configured)
 			osmo_fsm_inst_state_chg(fi, MODEM_ST_WAIT_UIM, 0, 0);
 		else
 			osmo_timer_del(&fi->timer);
@@ -991,6 +1002,15 @@ static void nas_registration_state(struct modem *modem, uint8_t state)
 	}
 }
 
+/* REREGISTER: the modem is attached again. A modem that does not say whether
+ * it is attached (unknown) is, when it is registered. */
+static void nas_attach_state(struct modem *modem, int state, uint8_t ps_attach)
+{
+	if (modem->rereg_attaching && state == QMI_NAS_REGISTRATION_STATE_REGISTERED &&
+	    ps_attach != QMI_NAS_ATTACH_STATE_DETACHED)
+		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_REGISTERED, NULL);
+}
+
 static void get_serving_system_cb(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg)
 {
 	struct modem *modem = req->cb_data;
@@ -1019,6 +1039,18 @@ static void get_serving_system_cb(struct qmi_service *service, struct qmi_reques
 	nas_registration_state(modem, res.data.serving_system.registration_state);
 }
 
+/* the answer to REREGISTER's question */
+static void nas_attach_poll_cb(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg)
+{
+	struct modem *modem = req->cb_data;
+	struct qmi_nas_get_serving_system_response res = {};
+
+	if (modem->fi->state != MODEM_ST_REREGISTER || req->ret || !msg ||
+	    qmi_parse_nas_get_serving_system_response(msg, &res) || !res.set.serving_system)
+		return;
+	nas_attach_state(modem, res.data.serving_system.registration_state, res.data.serving_system.ps_attach_state);
+}
+
 #define QMI_NAS_IND_SERVING_SYSTEM 0x0024
 
 /* NAS serving system indication: the serving_system event, and while the
@@ -1026,19 +1058,29 @@ static void get_serving_system_cb(struct qmi_service *service, struct qmi_reques
 static void nas_serving_system_ind_cb(struct qmi_service *service, struct qmi_msg *msg, void *data)
 {
 	struct modem *modem = data;
-	int state = uqmid_events_serving_system(modem, msg);
+	uint8_t ps_attach;
+	int state = uqmid_events_serving_system(modem, msg, &ps_attach);
+	bool detached = ps_attach == QMI_NAS_ATTACH_STATE_DETACHED;
 
 	if (modem->fi->state == MODEM_ST_NETSEARCH && state >= 0)
 		nas_registration_state(modem, state);
-	if (state >= 0 && state != QMI_NAS_REGISTRATION_STATE_REGISTERED)
+	if (modem->fi->state == MODEM_ST_REREGISTER) {
+		nas_attach_state(modem, state, ps_attach);
+		return;
+	}
+	/* a network that detaches the modem leaves it registered */
+	if (state >= 0 && (state != QMI_NAS_REGISTRATION_STATE_REGISTERED || detached))
 		modem->service_lost = true;
 	/* back in coverage (or the radio back on) while a reconnect waits for
 	 * its backoff: start now, the wait was for the network, which is back */
-	if (state == QMI_NAS_REGISTRATION_STATE_REGISTERED && modem->service_lost &&
+	if (state == QMI_NAS_REGISTRATION_STATE_REGISTERED && !detached &&
+	    (modem->service_lost || modem->start_no_service) &&
 	    modem->fi->state == MODEM_ST_REGISTERED && modem->reconnect_pending && modem->want_up) {
 		modem_log(modem, LOGL_INFO, "Registered again, reconnecting now");
+		if (modem->service_lost)
+			modem->backoff = 0;
 		modem->service_lost = false;
-		modem->backoff = 0;
+		modem->start_no_service = false;
 		modem->reconnect_pending = false;
 		osmo_fsm_inst_state_chg(modem->fi, MODEM_ST_START_IFACE, 0, 0);
 		return;
@@ -1109,6 +1151,7 @@ static void modem_st_registered_onenter(struct osmo_fsm_inst *fi, uint32_t old_s
 {
 	struct modem *modem = fi->priv;
 
+	modem->rereg_radio = false;
 	if (modem->want_up && !modem->reconnect_pending)
 		osmo_fsm_inst_state_chg(fi, MODEM_ST_START_IFACE, 0, 0);
 }
@@ -1220,7 +1263,7 @@ static void modem_session_lost(struct osmo_fsm_inst *fi, const char *reason)
 	modem_bearer_clear(modem);
 	uqmid_modem_set_last_error(modem, reason);
 
-	if (!modem->want_up || !modem->config.autoconnect) {
+	if (!modem->want_up || (!modem->config.autoconnect && !modem->rereg_detaching)) {
 		modem->want_up = false;
 		osmo_fsm_inst_state_chg(fi, MODEM_ST_REGISTERED, 0, 0);
 		return;
@@ -1272,6 +1315,9 @@ static void wds_start_network_cb(struct qmi_service *service, struct qmi_request
 	}
 
 	bearer->start_err = ret;
+	bearer->no_service = ret && res.set.verbose_call_end_reason &&
+			     res.data.verbose_call_end_reason.type == QMI_WDS_VERBOSE_CALL_END_REASON_TYPE_CM &&
+			     res.data.verbose_call_end_reason.reason == QMI_WDS_VERBOSE_CALL_END_REASON_CM_NO_SERVICE;
 	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_STARTED, (void *)(long)idx);
 }
 
@@ -1413,22 +1459,62 @@ static void modem_st_start_iface_onenter(struct osmo_fsm_inst *fi, uint32_t old_
 	start_bearers(modem);
 }
 
+/* start the families again that had no service; false when there is none
+ * with tries left */
+static bool start_again(struct modem *modem)
+{
+	bool again[__MODEM_BEARER_MAX] = {};
+	int idx, n = 0;
+
+	for (idx = 0; idx < __MODEM_BEARER_MAX; idx++) {
+		struct modem_bearer *bearer = &modem->bearer[idx];
+
+		if (!bearer->wanted || bearer->up || !bearer->no_service || bearer->retries >= START_RETRIES_MAX)
+			continue;
+		again[idx] = true;
+		n++;
+	}
+
+	/* counted first: a start that can't be sent is answered at once */
+	modem->starts_pending = n;
+	for (idx = 0; idx < __MODEM_BEARER_MAX; idx++) {
+		if (!again[idx])
+			continue;
+		modem_log(modem, LOGL_INFO, "%s: there was no service yet, starting it again", bearer_name(idx));
+		modem->bearer[idx].retries++;
+		modem->bearer[idx].no_service = false;
+		wds_start_bearer(modem, idx);
+	}
+	return n > 0;
+}
+
 /* every wanted family answered: go LIVE with what came up */
 static void modem_start_done(struct osmo_fsm_inst *fi)
 {
 	struct modem *modem = fi->priv;
 	int idx, err = 0, failed = -1;
-	bool up = false;
+	bool up = false, no_service = false;
 	char *reason;
 
 	for (idx = 0; idx < __MODEM_BEARER_MAX; idx++) {
 		if (modem->bearer[idx].up) {
 			up = true;
-		} else if (modem->bearer[idx].wanted && failed < 0) {
-			failed = idx;
-			err = modem->bearer[idx].start_err;
+		} else if (modem->bearer[idx].wanted) {
+			no_service |= modem->bearer[idx].no_service;
+			if (failed < 0) {
+				failed = idx;
+				err = modem->bearer[idx].start_err;
+			}
 		}
 	}
+
+	/* one family was refused because the modem was not attached yet, and
+	 * the other one waited for that and is up now: start the first again */
+	if (up && no_service && start_again(modem))
+		return;
+	/* the next "registered" starts the next try, before the backoff ends;
+	 * a modem that goes on refusing is left to the backoff */
+	modem->start_no_service = !up && no_service && modem->backoff < T_NO_SERVICE_BACKOFF_S;
 
 	if (failed < 0) {
 		uqmid_modem_set_last_error(modem, NULL);
@@ -1447,6 +1533,8 @@ static void modem_start_done(struct osmo_fsm_inst *fi)
 	}
 	talloc_free(reason);
 }
+
+static void wds_first_settings_cb(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg);
 
 static void modem_st_start_iface(struct osmo_fsm_inst *fi, uint32_t event, void *data)
 {
@@ -1497,6 +1585,9 @@ static void modem_st_start_iface(struct osmo_fsm_inst *fi, uint32_t event, void 
 
 		if (modem->starts_pending && --modem->starts_pending == 0)
 			modem_start_done(fi);
+		/* the other family is still starting: tell of this one */
+		if (fi->state == MODEM_ST_START_IFACE && modem->starts_pending && bearer->up)
+			tx_wds_get_current_settings(modem, bearer_wds(modem, idx), wds_first_settings_cb);
 		break;
 	case MODEM_EV_RX_STOPPED:
 		if (bearer->restart && bearer->start_err == QMI_PROTOCOL_ERROR_NO_EFFECT) {
@@ -1582,6 +1673,35 @@ static const char *bearer_addr_str(const struct modem_bearer *bearer, char *buf,
 	if (!ss->ss_family || !inet_ntop(ss->ss_family, addr, buf, len))
 		return "none";
 	return buf;
+}
+
+/* a family is up while the other one is still starting: the address event
+ * lets the protocol handler ask for its lease already. LIVE reads the
+ * settings again for status. */
+static void wds_first_settings_cb(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg)
+{
+	struct modem *modem = req->cb_data;
+	struct qmi_wds_get_current_settings_response res = {};
+	int idx = bearer_of(modem, service);
+	struct sockaddr_storage addr = {};
+	char buf[INET6_ADDRSTRLEN];
+	const void *ip;
+
+	if (idx < 0 || modem->fi->state != MODEM_ST_START_IFACE || !modem->bearer[idx].up || req->ret || !msg ||
+	    qmi_parse_wds_get_current_settings_response(msg, &res))
+		return;
+
+	if (idx == MODEM_BEARER_IPV4 && res.set.ipv4_address) {
+		ipv4_to_sockaddr(res.data.ipv4_address, (struct sockaddr_in *)&addr);
+		ip = &((struct sockaddr_in *)&addr)->sin_addr;
+	} else if (idx == MODEM_BEARER_IPV6 && res.set.ipv6_address) {
+		ipv6_to_sockaddr(res.data.ipv6_address.address, (struct sockaddr_in6 *)&addr);
+		ip = &((struct sockaddr_in6 *)&addr)->sin6_addr;
+	} else {
+		return;
+	}
+	if (inet_ntop(addr.ss_family, ip, buf, sizeof(buf)))
+		uqmid_ubus_address_event(modem, idx == MODEM_BEARER_IPV6 ? 6 : 4, buf);
 }
 
 /* every get current settings of a check answered */
@@ -1766,6 +1886,124 @@ static void modem_st_live(struct osmo_fsm_inst *fi, uint32_t event, void *data)
 	}
 }
 
+/* --- REREGISTER: detached, attaching again with the radio on -------------- */
+
+static void nas_attach_cb(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg)
+{
+	struct modem *modem = req->cb_data;
+
+	if (modem->fi->state != MODEM_ST_REREGISTER)
+		return;
+	/* NO_EFFECT: attached already, or on the way */
+	if (req->ret && req->ret != QMI_PROTOCOL_ERROR_NO_EFFECT) {
+		modem_log(modem, LOGL_ERROR, "Attach failed: %d/%s", req->ret, uqmid_error_str(req->ret));
+		modem->rereg_refused = true;
+		return;
+	}
+	modem->rereg_attaching = true;
+}
+
+static void modem_attach(struct modem *modem)
+{
+	struct qmi_service *nas = uqmi_service_find(modem->qmi, QMI_SERVICE_NAS);
+
+	modem->rereg_refused = false;
+	if (nas)
+		tx_nas_attach_detach(modem, nas, nas_attach_cb, QMI_NAS_PS_ATTACH_ACTION_ATTACH, modem);
+}
+
+/* The starts of before the detach get no callback any more: START_IFACE would
+ * take a late answer for the one of the new start. */
+static void forget_starts(struct modem *modem)
+{
+	struct qmi_service *wds;
+	struct qmi_request *req;
+	int idx;
+
+	for (idx = 0; idx < __MODEM_BEARER_MAX; idx++) {
+		wds = modem->bearer[idx].wanted ? bearer_wds(modem, idx) : NULL;
+		if (!wds)
+			continue;
+		list_for_each_entry(req, &wds->reqs, list)
+			if (req->cb == wds_start_network_cb || req->cb == wds_set_ip_family_cb ||
+			    req->cb == wds_stop_network_cb || req->cb == wds_first_settings_cb)
+				req->cb = NULL;
+	}
+}
+
+/* the detach ended the sessions */
+static void modem_st_reregister_onenter(struct osmo_fsm_inst *fi, uint32_t old_state)
+{
+	struct modem *modem = fi->priv;
+	int idx;
+
+	forget_starts(modem);
+	modem_bearer_clear(modem);
+	/* still ours: the packet_service events of the detach come after its
+	 * answer on some modems, before it on others */
+	for (idx = 0; idx < __MODEM_BEARER_MAX; idx++)
+		modem->bearer[idx].wanted = family_wanted(modem, idx);
+	modem->start_no_service = false;
+	modem->backoff = 0;
+	modem->reconnect_pending = false;
+	modem->service_lost = false;
+	modem->rereg_waited = 0;
+	modem->rereg_attaching = false;
+	modem_attach(modem);
+}
+
+static void modem_st_reregister(struct osmo_fsm_inst *fi, uint32_t event, void *data)
+{
+	switch (event) {
+	case MODEM_EV_RX_REGISTERED:
+		/* REGISTERED starts the session when up asked for one */
+		osmo_fsm_inst_state_chg(fi, MODEM_ST_REGISTERED, 0, 0);
+		break;
+	default:
+		/* late answers and indications of the session that ended */
+		break;
+	}
+}
+
+static void modem_reregister_timer(struct osmo_fsm_inst *fi)
+{
+	struct modem *modem = fi->priv;
+	struct qmi_service *nas = uqmi_service_find(modem->qmi, QMI_SERVICE_NAS);
+
+	modem->rereg_waited += T_REREGISTER_POLL_S;
+	if (modem->rereg_waited >= T_REREGISTER_MAX_S) {
+		/* never leave the modem detached: it does not come back alone */
+		modem_log(modem, LOGL_ERROR, "Not attached after %d seconds: radio off and on", T_REREGISTER_MAX_S);
+		modem->rereg_radio = true;
+		osmo_fsm_inst_state_chg(fi, MODEM_ST_POWEROFF, 3, 0);
+		return;
+	}
+	osmo_timer_schedule(&fi->timer, T_REREGISTER_POLL_S, 0);
+	if (modem->rereg_waited == T_REREGISTER_AGAIN_S || modem->rereg_refused)
+		modem_attach(modem);
+	else if (nas)
+		uqmi_service_send_simple(nas, qmi_set_nas_get_serving_system_request, nas_attach_poll_cb, modem);
+}
+
+bool modem_fsm_can_reregister(struct modem *modem)
+{
+	switch (modem->fi->state) {
+	case MODEM_ST_REGISTERED:
+	case MODEM_ST_START_IFACE:
+	case MODEM_ST_LIVE:
+		return true;
+	default:
+		return false;
+	}
+}
+
+/* the modem took the detach of reregister */
+void modem_fsm_detached(struct modem *modem)
+{
+	if (modem_fsm_can_reregister(modem))
+		osmo_fsm_inst_state_chg(modem->fi, MODEM_ST_REREGISTER, T_REREGISTER_POLL_S, 0);
+}
+
 static void modem_st_failed(struct osmo_fsm_inst *fi, uint32_t event, void *data)
 {
 }
@@ -1852,6 +2090,9 @@ static int modem_fsm_timer_cb(struct osmo_fsm_inst *fi)
 		modem_log(modem, LOGL_ERROR, "No answer to stop network, the session is taken as stopped");
 		modem_bearer_clear(modem);
 		osmo_fsm_inst_state_chg(fi, MODEM_ST_REGISTERED, 0, 0);
+		break;
+	case MODEM_ST_REREGISTER:
+		modem_reregister_timer(fi);
 		break;
 	case MODEM_ST_REGISTERED:
 		/* the reconnect wait is over */
@@ -2040,7 +2281,7 @@ static const struct osmo_fsm_state modem_states[] = {
 				 | S(MODEM_EV_RX_STARTED)
 				 | S(MODEM_EV_RX_STOPPED)
 				 | S(MODEM_EV_RX_PACKET_DISCONNECTED),
-		.out_state_mask = S(MODEM_ST_START_IFACE) | LIFECYCLE_STATES,
+		.out_state_mask = S(MODEM_ST_START_IFACE) | S(MODEM_ST_REREGISTER) | LIFECYCLE_STATES,
 		.name = "REGISTERED",
 		.action = modem_st_registered,
 		.onenter = modem_st_registered_onenter,
@@ -2054,7 +2295,7 @@ static const struct osmo_fsm_state modem_states[] = {
 				 | S(MODEM_EV_RX_STOPPED)
 				 | S(MODEM_EV_RX_PACKET_DISCONNECTED),
 		.out_state_mask = S(MODEM_ST_LIVE) | S(MODEM_ST_REGISTERED) | S(MODEM_ST_POWEROFF) |
-				  S(MODEM_ST_FAILED) | LIFECYCLE_STATES,
+				  S(MODEM_ST_FAILED) | S(MODEM_ST_REREGISTER) | LIFECYCLE_STATES,
 		.name = "START_IFACE",
 		.action = modem_st_start_iface,
 		.onenter = modem_st_start_iface_onenter,
@@ -2064,7 +2305,8 @@ static const struct osmo_fsm_state modem_states[] = {
 				 | S(MODEM_EV_RX_STARTED)
 				 | S(MODEM_EV_RX_STOPPED)
 				 | S(MODEM_EV_RX_PACKET_DISCONNECTED),
-		.out_state_mask = S(MODEM_ST_REGISTERED) | S(MODEM_ST_STOP_IFACE) | LIFECYCLE_STATES,
+		.out_state_mask = S(MODEM_ST_REGISTERED) | S(MODEM_ST_STOP_IFACE) | S(MODEM_ST_REREGISTER)
+				  | LIFECYCLE_STATES,
 		.name = "LIVE",
 		.action = modem_st_live,
 		.onenter = modem_st_live_onenter,
@@ -2106,6 +2348,18 @@ static const struct osmo_fsm_state modem_states[] = {
 		.out_state_mask = S(MODEM_ST_REGISTERED) | LIFECYCLE_STATES,
 		.name = "STOP_IFACE",
 		.action = modem_st_stop_iface,
+	},
+	[MODEM_ST_REREGISTER] = {
+		.in_event_mask = S(MODEM_EV_RX_SUCCEED)
+				 | S(MODEM_EV_RX_FAILED)
+				 | S(MODEM_EV_RX_REGISTERED)
+				 | S(MODEM_EV_RX_STARTED)
+				 | S(MODEM_EV_RX_STOPPED)
+				 | S(MODEM_EV_RX_PACKET_DISCONNECTED),
+		.out_state_mask = S(MODEM_ST_REGISTERED) | S(MODEM_ST_POWEROFF) | LIFECYCLE_STATES,
+		.name = "REREGISTER",
+		.action = modem_st_reregister,
+		.onenter = modem_st_reregister_onenter,
 	},
 };
 

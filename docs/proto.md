@@ -112,7 +112,10 @@ the new session's addresses on while the interface stays up:
   the old session's lease, so the watch sends udhcpc `USR2` (release) and
   `USR1` (discover), using its pid file `/var/run/udhcpc-<ifname>.pid`;
   without it, it asks netifd for a `renew`. It then waits up to 6 seconds
-  for `<interface>_4` to have the session's address.
+  for `<interface>_4` to have the session's address. With `ipv4v6` it asks
+  for the lease on uqmid's `address` event already, when IPv4 is up and IPv6
+  is still starting (0.5 seconds later on the DW5821E), and not again when
+  the session is complete.
 - No IPv4 in the new session (the network gave only IPv6) and `dhcp` not 0:
   the watch removes `<interface>_4` (`ubus call
   network.interface.<interface>_4 remove`), when its status says `dynamic`.
@@ -134,8 +137,8 @@ sees the flag for the current session and keeps the session (no `down`),
 and the setup hands its addresses on. The `<interface>_4` and `_6` DHCP
 interfaces are added again, so DHCP asks for a lease on the new session.
 
-The watch listens for uqmid's `uqmid.modem.<modem>.session` and `.state`
-events (`ubus listen` into a fifo next to the flag) and reads `status` when
+The watch listens for uqmid's `uqmid.modem.<modem>.session`, `.state` and
+`.address` events (`ubus listen` into a fifo next to the flag) and reads `status` when
 one comes, and every 5 seconds without one. The listener and the fifo go
 when netifd stops the watch.
 

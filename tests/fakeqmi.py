@@ -114,9 +114,14 @@ DMS_SET_OPERATING_MODE = 0x002e
 DMS_OPMODE_ONLINE = 0
 DMS_OPMODE_LOW_POWER = 1
 WDS_START_NETWORK = 0x0020
+SVC_NAS = 3
+NAS_ATTACH_DETACH = 0x0023
+NAS_SERVING_SYSTEM = 0x0024
 WDS_STOP_NETWORK = 0x0021
 WDS_GET_PACKET_SERVICE_STATUS = 0x0022
 WDS_SET_IP_FAMILY = 0x004d
+# verbose call end reason: call manager, no service
+NO_SERVICE = (3, 2001)
 WDS_PACKET_CONNECTED = 2
 WDS_PACKET_DISCONNECTED = 1
 QMI_ERR_NOT_SUPPORTED = 0x005e
@@ -290,6 +295,13 @@ class FakeDevice:
         self.sessions = {}   # packet data handle -> wds client
         self.next_handle = 0x10000001
         self.refused_family = None
+        self.refused_verbose = None  # its verbose call end reason
+        self.refused_count = 0       # refusals left, 0: no limit
+        self.held_family = None      # start network of this family waits
+        self.held = []               # the answers that wait
+        self.attached = True         # packet switched attach (NAS)
+        self.detach_answer_first = False
+        self.attach_auto = True      # an attach request attaches at once
         self.sim = None      # set by sim_lock or sim_card
         self.sim_listeners = set()  # UIM clients registered for card status
         self.services = load_services()
@@ -509,6 +521,10 @@ class FakeDevice:
             fail = lambda err, out=(): self.reply(service, client, tid, message, 1, err, list(out))
             if mod.handle(self, client, message, req, ok, fail):
                 return
+        if service == SVC_NAS and message == NAS_SERVING_SYSTEM and not self.attached:
+            # not the recorded answer, which is attached
+            self.reply(service, client, tid, message, 0, 0, [[0x01, "010102020108"]])
+            return
         family = self.families.get(client, 4) if service == SVC_WDS else None
         fixture = self.fixtures.lookup(service, message, tlvs, family)
         if fixture is None:
@@ -538,10 +554,34 @@ class FakeDevice:
         elif service == SVC_WDS and message == WDS_SET_IP_FAMILY:
             self.families[client] = req.get(0x01, b"\x04")[0]
             ok()
+        elif service == SVC_NAS and message == NAS_ATTACH_DETACH:
+            action = req.get(0x10, b"\0")[0]
+            # the DW5821E does both: the sessions end before the answer, or after
+            if action == 2 and not self.detach_answer_first:
+                self.set_attached(False)
+            ok()
+            if action == 2:
+                if self.detach_answer_first:
+                    self.set_attached(False)
+            elif action == 1 and self.attach_auto:
+                self.set_attached(True)
         elif service == SVC_WDS and message == WDS_START_NETWORK:
-            if self.opmode != DMS_OPMODE_ONLINE or \
-                    self.families.get(client, 4) == self.refused_family:
-                fail(QMI_ERR_CALL_FAILED, [[0x10, struct.pack("<H", 1).hex()]])
+            family = self.families.get(client, 4)
+            if family == self.held_family:
+                self.held.append((service, client, tid, message, tlvs))
+            elif self.opmode == DMS_OPMODE_ONLINE and not self.attached:
+                fail(QMI_ERR_CALL_FAILED, [[0x10, struct.pack("<H", 3).hex()],
+                                           [0x11, struct.pack("<HH", *NO_SERVICE).hex()]])
+            elif self.opmode != DMS_OPMODE_ONLINE or family == self.refused_family:
+                out = [[0x10, struct.pack("<H", 1).hex()]]
+                if family == self.refused_family:
+                    if self.refused_verbose:
+                        out.append([0x11, struct.pack("<HH", *self.refused_verbose).hex()])
+                    if self.refused_count:
+                        self.refused_count -= 1
+                        if not self.refused_count:
+                            self.refused_family = None
+                fail(QMI_ERR_CALL_FAILED, out)
             elif client in self.sessions.values():
                 fail(QMI_ERR_NO_EFFECT)
             else:
@@ -659,6 +699,14 @@ class FakeDevice:
             tlvs.append([0x11, struct.pack("<HH", *verbose).hex()])
         self.indicate(SVC_WDS, WDS_GET_PACKET_SERVICE_STATUS, tlvs, client)
 
+    def set_attached(self, on):
+        """The modem attaches or detaches (packet switched); it stays
+        registered, as the DW5821E says it does. A detach ends the sessions."""
+        self.attached = on
+        if not on:
+            self.end_sessions(1, (3, 1028))
+        self.indicate(SVC_NAS, NAS_SERVING_SYSTEM, [[0x01, "0101%s020108" % ("01" if on else "02")]])
+
     def end_sessions(self, end_reason=None, verbose=None):
         for handle, client in list(self.sessions.items()):
             del self.sessions[handle]
@@ -732,6 +780,26 @@ class FakeDevice:
             return {k: v for k, v in (self.sim or {}).items() if k not in ("pin", "puk")}
         elif cmd == "refuse_family":
             self.refused_family = req.get("family")
+            self.refused_verbose = req.get("verbose")
+            self.refused_count = to_int(req.get("count", 0))
+        elif cmd == "hold_family":
+            # start network of this family is not answered until family None
+            self.held_family = req.get("family")
+            if self.held_family is None:
+                held, self.held = self.held, []
+                for args in held:
+                    self.builtin(*args)
+        elif cmd == "answer_held":
+            # refuse the first count starts that wait
+            for _ in range(to_int(req.get("count", 1))):
+                service, client, tid, message, _tlvs = self.held.pop(0)
+                self.reply(service, client, tid, message, 1, to_int(req["error"]), [])
+        elif cmd == "detach_answer_first":
+            self.detach_answer_first = bool(req.get("on", True))
+        elif cmd == "attach_auto":
+            self.attach_auto = bool(req.get("on", True))
+        elif cmd == "attach":
+            self.set_attached(bool(req.get("on", True)))
         elif cmd == "cids":
             return {"cids": {str(k): v for k, v in self.cids.items()}}
         elif cmd == "fake":

@@ -21,6 +21,7 @@ enum modem_fsm_state {
 	MODEM_ST_GONE,
 	MODEM_ST_UNRESPONSIVE,
 	MODEM_ST_STOP_IFACE,
+	MODEM_ST_REREGISTER,
 };
 
 enum modem_fsm_event {
@@ -75,5 +76,7 @@ struct modem;
 void modem_fsm_start(struct modem *modem);
 struct osmo_fsm_inst *modem_fsm_alloc(struct modem *modem);
 const char *modem_fsm_profile_apn(struct modem *modem);
+bool modem_fsm_can_reregister(struct modem *modem);
+void modem_fsm_detached(struct modem *modem);
 
 #endif /* __UQMID_MODEM_FSM_H */

@@ -20,6 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_MODEM = os.path.join(HERE, "fixtures", "default-modem.json")
 
 UBUS_STATUS_INVALID_ARGUMENT = 2
+UBUS_STATUS_NOT_SUPPORTED = 8
 UBUS_STATUS_CONNECTION_FAILED = 10
 MODEM = "uqmid.modem.modem0"
 STATE_EVENT = MODEM + ".state"
@@ -766,6 +767,245 @@ class SessionCoverageBack(SessionChange):
         wait_for(lambda: "Reconnecting in 4 seconds" in self.env.uqmid_output(), timeout=10,
                  what="a backoff of 4 s")
         self.assertNotIn("Registered again", self.env.uqmid_output())
+
+
+NAS_ATTACH_DETACH = 0x0023
+DMS_SET_OPERATING_MODE = 0x002E
+SVC_DMS = 2
+# the DW5821E while it is not attached: call manager, no service
+NO_SERVICE = [3, 2001]
+# registered, but the packet switched domain is detached
+SERVING_DETACHED = [[0x01, "010102020108"]]
+
+
+class FamilyWithoutService(SessionBase):
+    """Router test of 2026-12-28: after Reconnect Modem, IPv4 was asked for
+    before the modem was attached and refused (verbose 3/2001, no service);
+    IPv6, asked for in the same moment, waited and came up. uqmid went live
+    without IPv4 and never asked for it again."""
+
+    families = DualStack.families
+
+    def go_dual(self):
+        self.call("configure", {"apn": "internet.example", "pdptype": "ipv4v6"})
+        self.call("up")
+        self.wait_state("LIVE", timeout=20)
+
+    def test_family_refused_without_service_is_started_again(self):
+        self.dev.cmd(cmd="refuse_family", family=4, verbose=NO_SERVICE, count=1)
+        self.go_dual()
+        self.assertEqual(self.families(), [4, 6])
+        wait_for(lambda: self.call("status")["connected"], what="status connected")
+        status = self.call("status")
+        self.assertIn("ipv4", status)
+        self.assertIn("ipv6", status)
+        self.assertEqual((status["session"], status["last_error"]), (1, ""))
+
+    def test_no_endless_tries(self):
+        self.dev.cmd(cmd="refuse_family", family=4, verbose=NO_SERVICE)
+        self.go_dual()
+        self.assertEqual(self.families(), [6])
+        self.assertTrue(self.call("status")["last_error"].startswith("IPv4: "))
+
+    def test_family_the_network_refuses_is_not_tried_again(self):
+        # 6/33: 3GPP, requested service option not subscribed
+        self.dev.cmd(cmd="refuse_family", family=6, verbose=[6, 33])
+        self.go_dual()
+        self.assertEqual(self.families(), [4])
+        self.assertEqual(len(self.dev.requests(SVC_WDS, 0x0020)), 2)
+
+
+class AddressEvent(SessionBase):
+    """The address event tells of a family that is up while the other one is
+    still starting: the DW5821E starts IPv6 0.5 s after IPv4."""
+
+    def addresses(self):
+        return [d for _, d in self.log.events(MODEM + ".address")]
+
+    def test_ipv4_is_told_before_ipv6_is_up(self):
+        self.dev.cmd(cmd="hold_family", family=6)
+        self.call("configure", {"apn": "internet.example", "pdptype": "ipv4v6"})
+        self.call("up")
+        wait_for(self.addresses, timeout=20, what="the address event")
+        self.assertEqual(self.addresses(), [{"name": "modem0", "family": "ipv4",
+                                             "address": "192.0.2.20", "session": 1}])
+        # status still waits for every family, as documented
+        status = self.call("status")
+        self.assertEqual((status["state"], status["connected"]), ("start_iface", False))
+        self.dev.cmd(cmd="hold_family")
+        self.wait_state("LIVE")
+        wait_for(lambda: self.call("status")["connected"], what="status connected")
+        self.assertEqual(self.call("status")["session"], 1)
+        self.assertEqual(len(self.addresses()), 1)
+
+    def test_no_event_for_a_single_family(self):
+        self.call("configure", {"apn": "internet.example"})
+        self.call("up")
+        self.wait_state("LIVE", timeout=20)
+        wait_for(lambda: self.call("status")["connected"], what="status connected")
+        self.assertEqual(self.addresses(), [])
+
+
+class Reregister(SessionBase):
+    """reregister: detach from the network and attach again with the radio
+    on, for a new registration (QMI NAS "Attach Detach")."""
+
+    go_live = SessionChange.go_live
+
+    def actions(self):
+        """the actions of the attach detach requests so far"""
+        return [dict(r["tlvs"])[0x10] for r in self.dev.requests(SVC_NAS, NAS_ATTACH_DETACH)]
+
+    def radio_requests(self):
+        return self.dev.requests(SVC_DMS, DMS_SET_OPERATING_MODE)
+
+    def test_new_session_with_the_radio_on(self):
+        self.go_live()
+        first = set(self.sessions())
+        radio = len(self.radio_requests())
+        start = time.monotonic()
+        self.call("reregister")
+        wait_for(lambda: self.sessions() and set(self.sessions()) != first, timeout=5,
+                 what="a new session")
+        # at once, not after the backoff of a dropped session
+        self.assertLess(time.monotonic() - start, 0.9)
+        self.wait_state("LIVE")
+        self.assertEqual(self.actions(), ["02", "01"])
+        self.assertEqual(len(self.radio_requests()), radio)
+        wait_for(lambda: self.call("status")["connected"], what="status connected")
+        self.assertEqual(self.call("status")["session"], 2)
+
+    def test_waits_for_the_attach(self):
+        # start network before the modem is attached would be refused
+        self.go_live()
+        self.dev.cmd(cmd="attach_auto", on=False)
+        starts = len(self.dev.requests(SVC_WDS, 0x0020))
+        self.call("reregister")
+        self.wait_state("REREGISTER")
+        time.sleep(0.5)
+        self.dev.cmd(cmd="indicate", service=SVC_NAS, message=NAS_SERVING_SYSTEM, tlvs=SERVING_DETACHED)
+        time.sleep(0.5)
+        self.assertEqual(self.state(), "REREGISTER")
+        self.assertEqual(self.call("status")["state"], "reregister")
+        self.assertEqual(len(self.dev.requests(SVC_WDS, 0x0020)), starts)
+        self.dev.cmd(cmd="attach")
+        self.wait_state("LIVE", timeout=5)
+        self.assertEqual(len(self.dev.requests(SVC_WDS, 0x0020)), starts + 1)
+
+    def test_radio_off_and_on_when_the_modem_does_not_attach(self):
+        # a modem that stays detached must not stay without internet
+        self.go_live()
+        self.dev.cmd(cmd="attach_auto", on=False)
+        radio = len(self.radio_requests())
+        self.call("reregister")
+        wait_for(lambda: len(self.actions()) >= 3, timeout=15, what="a second attach")
+        wait_for(lambda: len(self.radio_requests()) > radio, timeout=25, what="the radio off")
+        self.dev.cmd(cmd="attach")
+        self.wait_state("LIVE", timeout=25)
+
+    def test_refused_detach_keeps_the_session(self):
+        self.go_live()
+        first = self.sessions()
+        self.dev.cmd(cmd="respond", service=SVC_NAS, message=NAS_ATTACH_DETACH, result=1, error=0x5e)
+        self.call("reregister", rc=UBUS_STATUS_NOT_SUPPORTED)
+        self.assertEqual(self.state(), "LIVE")
+        self.assertEqual(self.sessions(), first)
+        self.assertTrue(self.call("status")["connected"])
+
+    def test_without_up_there_is_no_session_after_it(self):
+        self.go_live()
+        self.call("down")
+        self.wait_state("REGISTERED")
+        self.call("reregister")
+        wait_for(lambda: self.actions() == ["02", "01"], what="detach and attach")
+        self.wait_state("REGISTERED")
+        time.sleep(0.5)
+        self.assertEqual(self.sessions(), {})
+
+    def test_radio_on_again_without_up(self):
+        # the radio must not stay off because nobody asked for a session
+        self.go_live()
+        self.call("down")
+        self.wait_state("REGISTERED")
+        self.dev.cmd(cmd="attach_auto", on=False)
+        radio = len(self.radio_requests())
+        self.call("reregister")
+        wait_for(lambda: len(self.radio_requests()) > radio, timeout=25, what="the radio off")
+        self.wait_state("REGISTERED", timeout=25)
+        self.assertEqual(self.radio_requests()[-1]["tlvs"][0][1], "00")
+        self.assertEqual(self.sessions(), {})
+
+    def test_without_autoconnect_the_session_starts_again(self):
+        # the modem says that the session ended before it answers the detach
+        self.call("configure", {"apn": "internet.example", "autoconnect": False})
+        self.call("up")
+        self.wait_state("LIVE", timeout=20)
+        self.call("reregister")
+        wait_for(lambda: self.call("status")["session"] == 2, timeout=5, what="a new session")
+
+    def test_packet_service_event_of_the_detach(self):
+        # listeners see the session end, whatever comes first
+        for first in (False, True):
+            with self.subTest(answer_first=first):
+                self.dev.cmd(cmd="detach_answer_first", on=first)
+                self.go_live()
+                ended = lambda: [d for _, d in self.log.events(MODEM + ".packet_service")
+                                 if not d["connected"]]
+                before = len(ended())
+                self.call("reregister")
+                wait_for(lambda: len(ended()) > before, timeout=5, what="the packet_service event")
+                self.assertEqual((ended()[-1]["verbose_type"], ended()[-1]["verbose_reason"]), (3, 1028))
+                self.wait_state("LIVE", timeout=5)
+
+    def test_attached_already(self):
+        # NO_EFFECT to the attach: no radio off and on
+        self.go_live()
+        radio = len(self.radio_requests())
+        self.dev.cmd(cmd="respond", service=SVC_NAS, message=NAS_ATTACH_DETACH, result=1, error=0x1a)
+        self.call("reregister")
+        self.wait_state("LIVE", timeout=5)
+        self.assertEqual(self.actions(), ["02", "01"])
+        self.assertEqual(len(self.radio_requests()), radio)
+
+    def test_late_answer_of_the_start_before(self):
+        # IPv6 was still starting: its answer, a refusal, comes when the
+        # new sessions start and is not theirs
+        self.dev.cmd(cmd="hold_family", family=6)
+        self.call("configure", {"apn": "internet.example", "pdptype": "ipv4v6"})
+        self.call("up")
+        wait_for(lambda: self.dev.requests(SVC_WDS, 0x0020)[1:], timeout=20, what="two starts")
+        self.dev.cmd(cmd="attach_auto", on=False)
+        self.call("reregister")
+        self.wait_state("REREGISTER")
+        self.dev.cmd(cmd="attach")
+        wait_for(lambda: len(self.dev.requests(SVC_WDS, 0x0020)) == 4, timeout=5, what="two new starts")
+        self.dev.cmd(cmd="answer_held", error=0x0e, count=1)
+        time.sleep(0.5)
+        self.assertEqual(self.state(), "START_IFACE")
+        self.dev.cmd(cmd="hold_family")
+        self.wait_state("LIVE")
+        self.assertEqual(DualStack.families(self), [4, 6])
+
+    def test_refused_while_not_registered(self):
+        self.call("reregister", rc=UBUS_STATUS_INVALID_ARGUMENT)
+        self.assertEqual(self.actions(), [])
+
+
+class DetachedByTheNetwork(SessionBase):
+    """The network detached the modem (XL does every 2 hours): it stays
+    registered, and the reconnect starts as soon as it is attached again."""
+
+    go_live = SessionChange.go_live
+
+    def test_reconnects_when_attached_again(self):
+        self.go_live()
+        self.dev.cmd(cmd="attach", on=False)
+        wait_for(lambda: "Reconnecting in 4 seconds" in self.env.uqmid_output(), timeout=15,
+                 what="a backoff of 4 s")
+        start = time.monotonic()
+        self.dev.cmd(cmd="attach")
+        self.wait_state("LIVE", timeout=5)
+        self.assertLess(time.monotonic() - start, 2)
 
 
 if __name__ == "__main__":

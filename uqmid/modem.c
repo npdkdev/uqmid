@@ -33,6 +33,7 @@
 #include "qmi-message.h"
 
 #include "qmi-enums-dms.h"
+#include "qmi-enums-nas.h"
 #include "qmi-enums-wds.h"
 #include "qmi-enums.h"
 #include "sim_fsm.h"
@@ -320,6 +321,65 @@ uqmid_modem_down(struct modem *modem)
 {
 	modem->want_up = false;
 	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_REQ_DOWN, NULL);
+	return 0;
+}
+
+struct modem_reregister_data {
+	struct modem *modem;
+	uqmid_modem_reregister_cb cb;
+	void *cb_data;
+};
+
+static void
+nas_detach_cb(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg)
+{
+	struct modem_reregister_data *data = req->cb_data;
+
+	int ret = req->ret;
+
+	if (!data)
+		return;
+	data->modem->rereg_detaching = false;
+	/* detached already (by the network, say): the attach is what it needs */
+	if (ret == QMI_PROTOCOL_ERROR_NO_EFFECT)
+		ret = 0;
+	if (ret)
+		modem_log(data->modem, LOGL_ERROR, "Detach failed: %d/%s", ret, uqmid_error_str(ret));
+	/* without an answer the modem may have detached, and it does not
+	 * attach again by itself: attach in that case too */
+	if (!ret || ret == QMI_ERROR_TIMEOUT)
+		modem_fsm_detached(data->modem);
+	data->cb(data->cb_data, ret);
+	free(data);
+}
+
+/* Register again with the radio on: detach, and attach once the modem took
+ * that. cb gets the modem's answer to the detach; when the modem refuses it,
+ * the session stays as it is. -EINVAL while not registered. */
+int
+uqmid_modem_reregister(struct modem *modem, uqmid_modem_reregister_cb cb, void *cb_data)
+{
+	struct modem_reregister_data *data;
+	struct qmi_service *nas;
+
+	if (!modem->qmi)
+		return -ENODEV;
+	nas = uqmi_service_find(modem->qmi, QMI_SERVICE_NAS);
+	if (!modem_fsm_can_reregister(modem))
+		return -EINVAL;
+	if (!nas)
+		return -ENOENT;
+
+	data = calloc(1, sizeof(*data));
+	if (!data)
+		return -ENOMEM;
+	data->modem = modem;
+	data->cb = cb;
+	data->cb_data = cb_data;
+	modem->rereg_detaching = true;
+	modem_log(modem, LOGL_INFO, "Registering again with the radio on");
+	/* what can't be sent is answered at once, through the callback */
+	tx_nas_attach_detach(modem, nas, nas_detach_cb, QMI_NAS_PS_ATTACH_ACTION_DETACH, data);
 	return 0;
 }
 

@@ -27,6 +27,8 @@ int tx_wda_set_data_format(struct modem *modem, struct qmi_service *wda, request
 int tx_wds_get_profile_list(struct modem *modem, struct qmi_service *wds, request_cb cb);
 int tx_wds_modify_profile(struct modem *modem, struct qmi_service *wds, request_cb cb, uint8_t profile, const char *apn,
 			  uint8_t pdp_type, const char *username, const char *password);
+/* action: QmiNasPsAttachAction */
+int tx_nas_attach_detach(struct modem *modem, struct qmi_service *nas, request_cb cb, uint8_t action, void *cb_data);
 int tx_wds_start_network(struct modem *modem, struct qmi_service *wds, request_cb cb, uint8_t profile_idx,
 			 uint8_t ip_family, const char *apn);
 int tx_wds_stop_network(struct modem *modem, struct qmi_service *wds, request_cb cb, uint32_t packet_data_handle,

@@ -39,6 +39,6 @@ void uqmid_events_modem_ready(struct modem *modem, struct qmi_service *nas, requ
 
 /* send the serving_system event for a NAS serving system indication;
  * returns its registration state, -1 if it has none */
-int uqmid_events_serving_system(struct modem *modem, struct qmi_msg *msg);
+int uqmid_events_serving_system(struct modem *modem, struct qmi_msg *msg, uint8_t *ps_attach);
 
 #endif /* __UQMID_EVENTS_H */
