@@ -182,10 +182,23 @@ new_lease() {
 
 	[ -r "$udhcpc_pidfile" ] && read -r pid < "$udhcpc_pidfile"
 	if [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null; then
-		kill -USR2 "$pid" && kill -USR1 "$pid"
+		[ "$released" = "$pid" ] || kill -USR2 "$pid"
+		released=
+		kill -USR1 "$pid"
 		return
 	fi
 	ubus call "network.interface.${interface}_4" renew > /dev/null 2>&1
+}
+
+# release_lease: a new session is being started, so the old one and its
+# address are gone. udhcpc lets the lease go now, which takes 0.1 s with
+# netifd, and not only when the new session is up.
+release_lease() {
+	local pid=
+
+	[ -n "$in_place" ] && [ "$dhcp" != 0 ] && [ -z "$released" ] || return 0
+	[ -r "$udhcpc_pidfile" ] && read -r pid < "$udhcpc_pidfile"
+	[ -n "$pid" ] && kill -USR2 "$pid" 2> /dev/null && released="$pid"
 }
 
 # early_lease <address event>: IPv4 of the next session is up while IPv6 is
@@ -201,8 +214,21 @@ early_lease() {
 	[ "$family" = ipv4 ] && [ -n "$next" ] && [ "$next" != "$handed" ] && new_lease && leased="$next"
 }
 
-# the session whose lease early_lease asked for
+# live_lease: the next session is up and uqmid still reads its addresses
+# (the "session" event says when it has them, 0.13 s later on the DW5821E).
+# udhcpc gets the lease from the modem, it need not wait for that.
+live_lease() {
+	[ -n "$in_place" ] && [ "$dhcp" != 0 ] && [ -z "$leased" ] || return 0
+	case "$handed" in
+	''|*[!0-9]*) return 0 ;;
+	esac
+	new_lease && leased=$((handed + 1))
+}
+
+# the session whose lease early_lease or live_lease asked for
 leased=
+# the udhcpc that release_lease made let its lease go
+released=
 listen_start
 while wait_a_while; do
 	case "$event" in
@@ -215,7 +241,8 @@ while wait_a_while; do
 		# these would only delay the address event behind them. A new
 		# start needs its own lease, also under the same number.
 		case "$event" in
-		*'"state":"live"'*|*'"state": "live"'*) ;;
+		*'"state":"live"'*|*'"state": "live"'*) live_lease; continue ;;
+		*'"state":"start_iface"'*|*'"state": "start_iface"'*) leased=; release_lease; continue ;;
 		*) leased=; continue ;;
 		esac
 		;;

@@ -628,8 +628,10 @@ static int modem_configure(struct ubus_context *ctx, struct ubus_object *obj, st
 	if (tb[CFG_MTU])
 		cfg.mtu = blobmsg_get_u32(tb[CFG_MTU]);
 	modem->config = cfg;
-	if (profile_stale)
+	if (profile_stale) {
 		modem->profile_stale = true;
+		modem_fsm_forget_full_name(modem);
+	}
 	/* the profile had an APN and now has none: see attach_stale */
 	profile_apn = modem_fsm_profile_apn(modem);
 	if (had_apn && profile_apn && !*profile_apn)
@@ -774,8 +776,9 @@ static void modem_reregister_cb(void *data, int ret)
 	free(req);
 }
 
-static int modem_reregister(struct ubus_context *ctx, struct ubus_object *obj, struct ubus_request_data *req,
-			    const char *method, struct blob_attr *msg)
+/* reregister and renew: the modem's answer completes the call */
+static int modem_new_connection(struct ubus_context *ctx, struct ubus_object *obj, struct ubus_request_data *req,
+				int (*start)(struct modem *modem, uqmid_modem_reregister_cb cb, void *cb_data))
 {
 	struct modem *modem = container_of(obj, struct modem, ubus);
 	struct ubus_request_data *new_req = calloc(1, sizeof(*req));
@@ -786,7 +789,7 @@ static int modem_reregister(struct ubus_context *ctx, struct ubus_object *obj, s
 
 	/* on success the callback answers, maybe before this returns */
 	ubus_defer_request(ctx, req, new_req);
-	ret = uqmid_modem_reregister(modem, modem_reregister_cb, new_req);
+	ret = start(modem, modem_reregister_cb, new_req);
 	if (!ret)
 		return UBUS_STATUS_OK;
 
@@ -798,6 +801,7 @@ static int modem_reregister(struct ubus_context *ctx, struct ubus_object *obj, s
 		ret = UBUS_STATUS_INVALID_ARGUMENT;
 		break;
 	case -ENOENT:
+	case -ENOTSUP:
 		ret = UBUS_STATUS_NOT_SUPPORTED;
 		break;
 	default:
@@ -807,6 +811,18 @@ static int modem_reregister(struct ubus_context *ctx, struct ubus_object *obj, s
 	ubus_complete_deferred_request(ctx, new_req, ret);
 	free(new_req);
 	return UBUS_STATUS_OK;
+}
+
+static int modem_reregister(struct ubus_context *ctx, struct ubus_object *obj, struct ubus_request_data *req,
+			    const char *method, struct blob_attr *msg)
+{
+	return modem_new_connection(ctx, obj, req, uqmid_modem_reregister);
+}
+
+static int modem_renew(struct ubus_context *ctx, struct ubus_object *obj, struct ubus_request_data *req,
+		       const char *method, struct blob_attr *msg)
+{
+	return modem_new_connection(ctx, obj, req, uqmid_modem_renew);
 }
 
 static void modem_get_opmode_cb(void *data, int opmode_err, int opmode)
@@ -955,6 +971,7 @@ static struct ubus_method modem_instance_object_methods[] = {
 	UBUS_METHOD_NOARG("up", modem_up),
 	UBUS_METHOD_NOARG("down", modem_down),
 	UBUS_METHOD_NOARG("reregister", modem_reregister),
+	UBUS_METHOD_NOARG("renew", modem_renew),
 	UBUS_METHOD_NOARG("status", modem_status),
 	UBUS_METHOD_NOARG("remove", modem_remove),
 	UBUS_METHOD_NOARG("opmode", modem_get_opmode),

@@ -679,6 +679,49 @@ class NewSession(Proto):
         self.assertEqual(sorted(received()), ["USR1", "USR2"])
         self.check_in_place(p)
 
+    def test_watch_asks_for_the_lease_when_the_session_is_up(self):
+        # router test of 2026-12-29: the addresses uqmid reads came 0.13 s
+        # after the session was up, and the lease was asked for only then
+        self.setup_ok(self.config())
+        signals = self.fake_udhcpc()
+        self.ifstatus("wan_4", "192.0.2.20")
+        p = self.start_watch(1, watch_options(), interval="60")
+        time.sleep(0.5)
+        # no answer to get current settings: no session event
+        self.dev.cmd(cmd="drop", service=1, message=0x002D, count=1)
+        self.dev.cmd(cmd="drop_session")
+
+        def received():
+            if not os.path.exists(signals):
+                return []
+            with open(signals) as f:
+                return f.read().split()
+        wait_for(lambda: sorted(received()) == ["USR1", "USR2"], timeout=10, what="the lease asked for")
+        self.assertFalse(self.status()["connected"])
+        self.assertIsNone(p.poll())
+
+    def test_watch_lets_the_lease_go_while_the_next_session_starts(self):
+        self.setup_ok(self.config())
+        signals = self.fake_udhcpc()
+        self.ifstatus("wan_4", "192.0.2.20")
+        p = self.start_watch(1, watch_options(), interval="60")
+        time.sleep(0.5)
+        self.dev.cmd(cmd="hold_family", family=4)
+        self.dev.cmd(cmd="drop_session")
+
+        def received():
+            if not os.path.exists(signals):
+                return []
+            with open(signals) as f:
+                return f.read().split()
+        wait_for(lambda: received() == ["USR2"], timeout=10, what="the lease let go")
+        self.dev.cmd(cmd="hold_family")
+        # once: a second release would only cost time
+        wait_for(lambda: received() == ["USR2", "USR1"], timeout=10, what="the lease asked for")
+        time.sleep(1)
+        self.assertEqual(received(), ["USR2", "USR1"])
+        self.assertIsNone(p.poll())
+
     def test_watch_renews_through_netifd_without_udhcpc(self):
         self.setup_ok(self.config())
         p = self.start_watch(1, watch_options())

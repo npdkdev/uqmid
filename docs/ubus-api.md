@@ -297,6 +297,41 @@ A detached modem does not attach by itself. An attach that the modem refuses
 is sent again every second. When the modem is not attached after 8 seconds
 uqmid asks once more, and after 16 seconds it takes the radio off and on.
 
+### `renew`
+
+Starts a new data connection, with new addresses, while the modem stays
+registered. No arguments. It is the fast way to a new connection: on a
+DW5821E IPv4 is out for about a second, with `reregister` for 3 seconds.
+
+`down` and `up` alone do not give one everywhere: a modem keeps the
+connection it registered with, and hands the same one with the same
+addresses to the next session that asks for the same APN. `renew` asks for
+the APN under its full name. An APN is the configured name, and the same
+name with the operator identifier of the card's home network behind it (3GPP
+TS 23.003, 9.1: `internet.mnc001.mcc001.gprs` for `internet`). For the
+network they are one APN, for the modem they are two. The modem registers
+with the configured name, and keeps that connection beside the new one; from
+the first `renew` on every session uses the full name, and its connection
+ends with it. A network that allows one connection per APN can refuse that.
+Going back to the configured name gives the connection of the registration
+again, as old as that is. `configure` with another APN, another card and a
+bring-up of the modem go back to the configured name.
+
+```
+ubus call uqmid.modem.wwan renew
+```
+Reply: none, once the old session is being stopped; the `session` event says
+that the new one is up. The address in `status` tells whether the
+connection is a new one. A network that does not know the full name refuses
+the start: uqmid then starts the session with the configured name at once,
+and later calls fail with `NOT_SUPPORTED` until the card, the APN or the
+modem's bring-up changes. Other errors, all with the session left as it is:
+`INVALID_ARGUMENT` without a session (`status` does not say `live`),
+`NOT_SUPPORTED` also when no APN is configured, when it is a full name
+already, or when it is too long for one, `UNKNOWN_ERROR` when the modem does
+not tell the home network, and `TIMEOUT` or `CONNECTION_FAILED` as elsewhere.
+Use `reregister` then.
+
 ### `status`
 
 No arguments. The data session as the protocol handler needs it.

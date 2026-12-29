@@ -78,5 +78,9 @@ struct osmo_fsm_inst *modem_fsm_alloc(struct modem *modem);
 const char *modem_fsm_profile_apn(struct modem *modem);
 bool modem_fsm_can_reregister(struct modem *modem);
 void modem_fsm_detached(struct modem *modem);
+bool modem_fsm_can_renew(struct modem *modem);
+bool modem_fsm_apn_has_full_name(struct modem *modem);
+void modem_fsm_renew(struct modem *modem);
+void modem_fsm_forget_full_name(struct modem *modem);
 
 #endif /* __UQMID_MODEM_FSM_H */

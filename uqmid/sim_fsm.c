@@ -315,7 +315,12 @@ static void uim_read_imsi_cb(struct qmi_service *service, struct qmi_request *re
 	}
 
 	// where to get a BCD decoder?
+	char before[sizeof(modem->imsi)];
+	memcpy(before, modem->imsi, sizeof(before));
 	ret = uqmi_sim_decode_imsi(res.data.read_result, res.data.read_result_n, modem->imsi, sizeof(modem->imsi));
+	/* the APN's full name was the one of the other card's network */
+	if (strncmp(before, modem->imsi, sizeof(before)))
+		modem_fsm_forget_full_name(modem);
 	if (ret < 0) {
 		osmo_fsm_inst_dispatch(modem->sim.fi, SIM_EV_RX_UIM_GET_IMSI_FAILED, NULL);
 		return;

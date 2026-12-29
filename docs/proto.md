@@ -111,11 +111,14 @@ the new session's addresses on while the interface stays up:
   again. The modem of the router test (DW5821E) does not answer a renew of
   the old session's lease, so the watch sends udhcpc `USR2` (release) and
   `USR1` (discover), using its pid file `/var/run/udhcpc-<ifname>.pid`;
-  without it, it asks netifd for a `renew`. It then waits up to 6 seconds
-  for `<interface>_4` to have the session's address. With `ipv4v6` it asks
-  for the lease on uqmid's `address` event already, when IPv4 is up and IPv6
-  is still starting (0.5 seconds later on the DW5821E), and not again when
-  the session is complete.
+  without it, it asks netifd for a `renew`. The release goes out on the
+  `state` event `start_iface`, while the new session is being started (netifd
+  needs about 0.1 seconds for it). It then waits up to 6 seconds
+  for `<interface>_4` to have the session's address. It asks for the lease
+  before uqmid has read the session's addresses, and not again after that:
+  on the `state` event `live` (0.13 seconds earlier on the DW5821E), and
+  with `ipv4v6` on the `address` event, when IPv4 is up and IPv6 is still
+  starting (0.5 seconds earlier).
 - No IPv4 in the new session (the network gave only IPv6) and `dhcp` not 0:
   the watch removes `<interface>_4` (`ubus call
   network.interface.<interface>_4 remove`), when its status says `dynamic`.

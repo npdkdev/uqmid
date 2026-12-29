@@ -50,6 +50,9 @@ per line, e.g. {"cmd": "vanish"}; every command gets one JSON line back.
                                         indication to clients that registered
   {"cmd": "sim"}                        -> {"state", "pin_retries", "puk_retries",
                                         "power_cycles"}
+  {"cmd": "refuse_apn", "end": ".gprs"}   start network fails for an APN with
+                                        this end (unknown APN, 3GPP 27);
+                                        null: refuse none
   {"cmd": "refuse_family", "family": 6} start network fails with CALL_FAILED
                                         for clients set to that family
                                         (null: refuse none)
@@ -294,6 +297,7 @@ class FakeDevice:
         self.families = {}   # wds client -> ip family
         self.sessions = {}   # packet data handle -> wds client
         self.next_handle = 0x10000001
+        self.refused_apn = None     # start network refuses APNs with this end
         self.refused_family = None
         self.refused_verbose = None  # its verbose call end reason
         self.refused_count = 0       # refusals left, 0: no limit
@@ -572,6 +576,9 @@ class FakeDevice:
             elif self.opmode == DMS_OPMODE_ONLINE and not self.attached:
                 fail(QMI_ERR_CALL_FAILED, [[0x10, struct.pack("<H", 3).hex()],
                                            [0x11, struct.pack("<HH", *NO_SERVICE).hex()]])
+            elif self.refused_apn and req.get(0x14, b"").decode().endswith(self.refused_apn):
+                fail(QMI_ERR_CALL_FAILED, [[0x10, struct.pack("<H", 1013).hex()],
+                                           [0x11, struct.pack("<HH", 6, 27).hex()]])
             elif self.opmode != DMS_OPMODE_ONLINE or family == self.refused_family:
                 out = [[0x10, struct.pack("<H", 1).hex()]]
                 if family == self.refused_family:
@@ -778,6 +785,8 @@ class FakeDevice:
                 self.sim_card_changed()
         elif cmd == "sim":
             return {k: v for k, v in (self.sim or {}).items() if k not in ("pin", "puk")}
+        elif cmd == "refuse_apn":
+            self.refused_apn = req.get("end")
         elif cmd == "refuse_family":
             self.refused_family = req.get("family")
             self.refused_verbose = req.get("verbose")

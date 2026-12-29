@@ -1,7 +1,9 @@
 
 #include <arpa/inet.h>
 #include <assert.h>
+#include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 #include "osmocom/fsm.h"
 #include "osmocom/utils.h"
@@ -640,6 +642,20 @@ static const char *family_apn(struct modem *modem, int idx)
 	return modem->config.apn;
 }
 
+#define APN_MAX 100
+
+/* the APN a session of this family asks for: the configured one, or its full
+ * name after a renew */
+static const char *start_apn(struct modem *modem, int idx, char *buf, size_t len)
+{
+	const char *apn = family_apn(modem, idx);
+
+	if (!modem->apn_full || !apn || !*apn)
+		return apn;
+	snprintf(buf, len, "%s%s", apn, modem->apn_oi);
+	return buf;
+}
+
 /* the first wanted family without a configured profile: it uses the modem's
  * first 3GPP profile, which uqmid writes; -1 when there is none */
 static int family_of_modified_profile(struct modem *modem)
@@ -671,7 +687,8 @@ static int write_profile(struct modem *modem, struct qmi_service *wds)
 {
 	modem->profile_stale = false;
 	if (!tx_wds_modify_profile(modem, wds, wds_modify_profile_cb, modem->qmi->wds.profile_id,
-				   family_apn(modem, family_of_modified_profile(modem)), modem->config.pdp_type,
+				   family_apn(modem, family_of_modified_profile(modem)),
+				   modem->config.pdp_type,
 				   modem->config.username, modem->config.password))
 		return 0;
 	modem->profile_stale = true;
@@ -682,6 +699,10 @@ static void modem_st_configure_modem_onenter(struct osmo_fsm_inst *fi, uint32_t 
 {
 	struct modem *modem = fi->priv;
 	struct qmi_service *wds = uqmi_service_find(modem->qmi, QMI_SERVICE_WDS);
+
+	/* maybe another card: its network is asked for the configured APN */
+	modem_fsm_forget_full_name(modem);
+	modem->renewing = false;
 
 	/* configured profiles are used as the modem keeps them */
 	if (family_of_modified_profile(modem) < 0) {
@@ -1263,7 +1284,7 @@ static void modem_session_lost(struct osmo_fsm_inst *fi, const char *reason)
 	modem_bearer_clear(modem);
 	uqmid_modem_set_last_error(modem, reason);
 
-	if (!modem->want_up || (!modem->config.autoconnect && !modem->rereg_detaching)) {
+	if (!modem->want_up || (!modem->config.autoconnect && !modem->rereg_detaching && !modem->renewing)) {
 		modem->want_up = false;
 		osmo_fsm_inst_state_chg(fi, MODEM_ST_REGISTERED, 0, 0);
 		return;
@@ -1340,9 +1361,11 @@ static void wds_start_bearer(struct modem *modem, int idx)
 {
 	uint8_t family = idx == MODEM_BEARER_IPV6 ? QMI_WDS_IP_FAMILY_IPV6 : QMI_WDS_IP_FAMILY_IPV4;
 	uint8_t profile = family_profile(modem, idx);
+	char apn[APN_MAX + 1];
 
 	if (tx_wds_start_network(modem, bearer_wds(modem, idx), wds_start_network_cb,
-				 profile ? profile : modem->qmi->wds.profile_id, family, family_apn(modem, idx))) {
+				 profile ? profile : modem->qmi->wds.profile_id, family,
+				 start_apn(modem, idx, apn, sizeof(apn)))) {
 		modem->bearer[idx].start_err = QMI_ERROR_INVALID_DATA;
 		osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_RX_STARTED, (void *)(long)idx);
 	}
@@ -1488,6 +1511,40 @@ static bool start_again(struct modem *modem)
 	return n > 0;
 }
 
+/* The session was asked for under the APN's full name, and the network does
+ * not know that one: nothing came up, or a renew lost a family that the
+ * session before had. Ask for the configured APN at once. True when that was
+ * started. */
+static bool full_name_back(struct osmo_fsm_inst *fi, bool up, bool no_service)
+{
+	struct modem *modem = fi->priv;
+	bool lost = false, refused = false;
+	int idx;
+
+	if (!modem->apn_full || !modem->want_up)
+		return false;
+	for (idx = 0; idx < __MODEM_BEARER_MAX; idx++) {
+		struct modem_bearer *bearer = &modem->bearer[idx];
+
+		if (!bearer->wanted || bearer->up)
+			continue;
+		lost |= modem->renewing ? modem->renew_had[idx] : !up && !no_service;
+		refused |= bearer->start_err == QMI_PROTOCOL_ERROR_CALL_FAILED && !bearer->no_service;
+	}
+	if (!lost)
+		return false;
+
+	modem_log(modem, LOGL_NOTICE, "The APN's full name did not work, back to the configured one");
+	/* without service, an answer or a registration it was not the name's fault */
+	modem->apn_full_refused = refused && !modem->rereg_detaching;
+	modem->apn_full = false;
+	modem_stop_session(modem, false);
+	modem_bearer_clear(modem);
+	/* a renew goes on until there is a session: "renewing" stays */
+	osmo_fsm_inst_state_chg(fi, MODEM_ST_REGISTERED, 0, 0);
+	return true;
+}
+
 /* every wanted family answered: go LIVE with what came up */
 static void modem_start_done(struct osmo_fsm_inst *fi)
 {
@@ -1511,6 +1568,8 @@ static void modem_start_done(struct osmo_fsm_inst *fi)
 	/* one family was refused because the modem was not attached yet, and
 	 * the other one waited for that and is up now: start the first again */
 	if (up && no_service && start_again(modem))
+		return;
+	if (full_name_back(fi, up, no_service))
 		return;
 	/* the next "registered" starts the next try, before the backoff ends;
 	 * a modem that goes on refusing is left to the backoff */
@@ -1850,6 +1909,7 @@ static void modem_st_live_onenter(struct osmo_fsm_inst *fi, uint32_t old_state)
 	struct modem *modem = fi->priv;
 
 	modem->backoff = 0;
+	modem->renewing = false;
 	modem->service_lost = false;
 	modem->session_start = time(NULL);
 	modem->session_ready = false;
@@ -2000,8 +2060,66 @@ bool modem_fsm_can_reregister(struct modem *modem)
 /* the modem took the detach of reregister */
 void modem_fsm_detached(struct modem *modem)
 {
-	if (modem_fsm_can_reregister(modem))
+	/* a down or up meanwhile may be stopping the session */
+	if (modem_fsm_can_reregister(modem) || modem->fi->state == MODEM_ST_STOP_IFACE)
 		osmo_fsm_inst_state_chg(modem->fi, MODEM_ST_REREGISTER, T_REREGISTER_POLL_S, 0);
+}
+
+/* --- renew: a new data connection without registering again --------------- */
+
+/* A modem keeps the data connection it registered with when the session stops
+ * and hands the same one, with the same addresses, to the next session that
+ * asks for the same APN. An APN has two names: the configured one and the one
+ * with the operator identifier behind it (internet.mnc001.mcc001.gprs, 3GPP TS
+ * 23.003, 9.1). To the network they are one APN, to the modem two. The modem
+ * registers with the configured one (the profile keeps it), so a session under
+ * the full name has a connection of its own, which ends with the session: each
+ * renew asks for the full name. Going back to the configured name would give
+ * the connection of the registration again, as old as that is. */
+
+bool modem_fsm_can_renew(struct modem *modem)
+{
+	return modem->fi->state == MODEM_ST_LIVE && modem->want_up && !modem->renewing &&
+	       !modem->rereg_detaching;
+}
+
+/* every family has an APN that can take apn_oi behind it */
+bool modem_fsm_apn_has_full_name(struct modem *modem)
+{
+	int idx;
+
+	for (idx = 0; idx < __MODEM_BEARER_MAX; idx++) {
+		const char *apn = family_apn(modem, idx);
+		size_t len = apn ? strlen(apn) : 0;
+
+		if (!family_wanted(modem, idx))
+			continue;
+		if (!len || len + strlen(modem->apn_oi) > APN_MAX)
+			return false;
+		/* it is the full name already */
+		if (len > 5 && !strcasecmp(apn + len - 5, ".gprs"))
+			return false;
+	}
+	return true;
+}
+
+/* the next session start asks for the configured APN */
+void modem_fsm_forget_full_name(struct modem *modem)
+{
+	modem->apn_full_refused = false;
+	modem->apn_full = false;
+}
+
+/* stop the session and start the next one under the APN's full name */
+void modem_fsm_renew(struct modem *modem)
+{
+	int idx;
+
+	modem->apn_full = true;
+	modem->renewing = true;
+	for (idx = 0; idx < __MODEM_BEARER_MAX; idx++)
+		modem->renew_had[idx] = modem->bearer[idx].up;
+	modem_stop_iface(modem->fi);
 }
 
 static void modem_st_failed(struct osmo_fsm_inst *fi, uint32_t event, void *data)
@@ -2345,7 +2463,7 @@ static const struct osmo_fsm_state modem_states[] = {
 				 | S(MODEM_EV_RX_STARTED)
 				 | S(MODEM_EV_RX_STOPPED)
 				 | S(MODEM_EV_RX_PACKET_DISCONNECTED),
-		.out_state_mask = S(MODEM_ST_REGISTERED) | LIFECYCLE_STATES,
+		.out_state_mask = S(MODEM_ST_REGISTERED) | S(MODEM_ST_REREGISTER) | LIFECYCLE_STATES,
 		.name = "STOP_IFACE",
 		.action = modem_st_stop_iface,
 	},

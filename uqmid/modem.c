@@ -320,6 +320,7 @@ int
 uqmid_modem_down(struct modem *modem)
 {
 	modem->want_up = false;
+	modem->renewing = false;
 	osmo_fsm_inst_dispatch(modem->fi, MODEM_EV_REQ_DOWN, NULL);
 	return 0;
 }
@@ -380,6 +381,74 @@ uqmid_modem_reregister(struct modem *modem, uqmid_modem_reregister_cb cb, void *
 	modem_log(modem, LOGL_INFO, "Registering again with the radio on");
 	/* what can't be sent is answered at once, through the callback */
 	tx_nas_attach_detach(modem, nas, nas_detach_cb, QMI_NAS_PS_ATTACH_ACTION_DETACH, data);
+	return 0;
+}
+
+static void
+nas_home_network_cb(struct qmi_service *service, struct qmi_request *req, struct qmi_msg *msg)
+{
+	struct qmi_nas_get_home_network_response res = {};
+	struct modem_reregister_data *data = req->cb_data;
+	struct modem *modem;
+	int ret = req->ret;
+
+	if (!data)
+		return;
+	modem = data->modem;
+	if (!ret && (!msg || qmi_parse_nas_get_home_network_response(msg, &res) || !res.set.home_network))
+		ret = QMI_ERROR_NO_DATA;
+	/* the session may have ended while the modem answered */
+	if (!ret && !modem_fsm_can_renew(modem))
+		ret = QMI_ERROR_NO_DATA;
+	if (!ret) {
+		/* always three digits, also for a network with a 2-digit MNC */
+		snprintf(modem->apn_oi, sizeof(modem->apn_oi), ".mnc%03u.mcc%03u.gprs",
+			 res.data.home_network.mnc % 1000u, res.data.home_network.mcc % 1000u);
+		if (modem_fsm_apn_has_full_name(modem))
+			modem_fsm_renew(modem);
+		else
+			ret = QMI_PROTOCOL_ERROR_NOT_SUPPORTED;
+	}
+	data->cb(data->cb_data, ret);
+	free(data);
+}
+
+/* A new data connection without a new registration, see modem_fsm_renew. cb
+ * gets 0 once the old session is being stopped; on an error it stays as it
+ * is. -EINVAL without a session, -ENOTSUP when the network refused the APN's
+ * full name before. */
+int
+uqmid_modem_renew(struct modem *modem, uqmid_modem_reregister_cb cb, void *cb_data)
+{
+	struct modem_reregister_data *data;
+	struct qmi_service *nas;
+
+	if (!modem->qmi)
+		return -ENODEV;
+	if (!modem_fsm_can_renew(modem))
+		return -EINVAL;
+	if (modem->apn_full_refused)
+		return -ENOTSUP;
+
+	/* back to the configured name: nothing to ask */
+	if (modem->apn_full) {
+		modem_log(modem, LOGL_INFO, "New data connection");
+		modem_fsm_renew(modem);
+		cb(cb_data, 0);
+		return 0;
+	}
+
+	nas = uqmi_service_find(modem->qmi, QMI_SERVICE_NAS);
+	if (!nas)
+		return -ENOENT;
+	data = calloc(1, sizeof(*data));
+	if (!data)
+		return -ENOMEM;
+	data->modem = modem;
+	data->cb = cb;
+	data->cb_data = cb_data;
+	modem_log(modem, LOGL_INFO, "New data connection, with the APN's full name");
+	uqmi_service_send_simple(nas, qmi_set_nas_get_home_network_request, nas_home_network_cb, data);
 	return 0;
 }
 

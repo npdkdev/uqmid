@@ -11,6 +11,7 @@ Tested against the fake device only.
 
 import ipaddress
 import os
+import threading
 import time
 import unittest
 
@@ -912,6 +913,22 @@ class Reregister(SessionBase):
         self.assertEqual(self.sessions(), first)
         self.assertTrue(self.call("status")["connected"])
 
+    def test_attaches_when_the_session_was_being_stopped(self):
+        # the answer to the detach comes while the modem stops the session
+        self.go_live()
+        self.dev.cmd(cmd="delay", ms=300)
+        self.dev.cmd(cmd="drop", service=SVC_WDS, message=0x0021, count=1)
+        again = threading.Thread(target=self.call, args=("reregister",))
+        again.start()
+        time.sleep(0.1)
+        self.call("down")
+        self.call("up")
+        self.assertEqual(self.state(), "STOP_IFACE")
+        again.join()
+        self.dev.cmd(cmd="delay", ms=0)
+        wait_for(lambda: self.actions() == ["02", "01"], timeout=2, what="the attach")
+        self.wait_state("LIVE", timeout=5)
+
     def test_without_up_there_is_no_session_after_it(self):
         self.go_live()
         self.call("down")
@@ -989,6 +1006,160 @@ class Reregister(SessionBase):
     def test_refused_while_not_registered(self):
         self.call("reregister", rc=UBUS_STATUS_INVALID_ARGUMENT)
         self.assertEqual(self.actions(), [])
+
+
+NAS_GET_HOME_NETWORK = 0x0025
+WDS_START_NETWORK, WDS_MODIFY_PROFILE = 0x0020, 0x0028
+APN, FULL = "internet.example", "internet.example.mnc001.mcc001.gprs"
+
+
+class Renew(SessionBase):
+    """renew: a new data connection without a new registration. The modem
+    keeps the connection it registered with as long as the APN is the same
+    text, so the session starts under the APN's full name, with the operator
+    identifier behind it. That connection ends with its session."""
+
+    def setUp(self):
+        super().setUp()
+        # MCC 1, MNC 1, no description
+        self.dev.cmd(cmd="respond", service=SVC_NAS, message=NAS_GET_HOME_NETWORK,
+                     tlvs=[[0x01, "0100010000"]], replace=True)
+
+    def go_live(self, **config):
+        self.call("configure", dict({"apn": APN}, **config))
+        self.call("up")
+        self.wait_state("LIVE", timeout=20)
+        wait_for(lambda: self.call("status")["connected"], what="status connected")
+
+    def apns(self, message=WDS_START_NETWORK):
+        return [bytes.fromhex(dict(r["tlvs"])[0x14]).decode() for r in self.dev.requests(SVC_WDS, message)]
+
+    def renew(self):
+        session = self.call("status")["session"]
+        self.call("renew")
+        wait_for(lambda: self.call("status")["connected"] and self.call("status")["session"] == session + 1,
+                 timeout=5, what="a new session")
+
+    def test_starts_under_the_full_name(self):
+        self.go_live()
+        radio = len(self.dev.requests(SVC_DMS, DMS_SET_OPERATING_MODE))
+        first = set(self.sessions())
+        start = time.monotonic()
+        self.renew()
+        self.assertLess(time.monotonic() - start, 0.9)
+        self.assertFalse(first & set(self.sessions()))
+        self.renew()
+        self.renew()
+        # never the configured name again: that is the connection of the
+        # registration, as old as before
+        self.assertEqual(self.apns(), [APN, FULL, FULL, FULL])
+        # which the profile keeps
+        self.assertEqual(self.apns(WDS_MODIFY_PROFILE), [APN])
+        # neither the radio nor the registration
+        self.assertEqual(len(self.dev.requests(SVC_DMS, DMS_SET_OPERATING_MODE)), radio)
+        self.assertEqual(self.dev.requests(SVC_NAS, NAS_ATTACH_DETACH), [])
+
+    def test_both_families(self):
+        self.go_live(pdptype="ipv4v6")
+        self.renew()
+        self.assertEqual(self.apns(), [APN, APN, FULL, FULL])
+        self.assertEqual(DualStack.families(self), [4, 6])
+
+    def test_refused_name_goes_back_at_once(self):
+        self.go_live(autoconnect=False)
+        self.dev.cmd(cmd="refuse_apn", end=".gprs")
+        start = time.monotonic()
+        self.renew()
+        self.assertLess(time.monotonic() - start, 0.9)
+        self.assertEqual(self.apns(), [APN, FULL, APN])
+        # and is not tried again: the session stays
+        first = self.sessions()
+        self.call("renew", rc=UBUS_STATUS_NOT_SUPPORTED)
+        self.assertEqual(self.sessions(), first)
+
+    def test_goes_back_when_one_family_is_lost(self):
+        self.go_live(pdptype="ipv4v6")
+        self.dev.cmd(cmd="refuse_family", family=6, count=1)
+        self.renew()
+        self.assertEqual(self.apns(), [APN, APN, FULL, FULL, APN, APN])
+        self.assertEqual(DualStack.families(self), [4, 6])
+
+    def test_reconnect_keeps_the_name(self):
+        self.go_live()
+        self.renew()
+        self.dev.cmd(cmd="drop_session")
+        wait_for(lambda: self.call("status")["session"] == 3, timeout=10, what="the reconnect")
+        self.assertEqual(self.apns()[-1], FULL)
+
+    def test_reconnect_leaves_a_name_the_network_refuses(self):
+        # another network than the one that took it, say
+        self.go_live()
+        self.renew()
+        self.dev.cmd(cmd="refuse_apn", end=".gprs")
+        self.dev.cmd(cmd="drop_session")
+        wait_for(lambda: self.call("status")["session"] == 3, timeout=10, what="the reconnect")
+        self.assertEqual(self.apns()[-2:], [FULL, APN])
+
+    def test_goes_on_until_there_is_service(self):
+        # the user's session, also without autoconnect
+        self.go_live(autoconnect=False)
+        self.dev.cmd(cmd="refuse_family", family=4, verbose=[3, 2001])  # no service
+        self.call("renew")
+        wait_for(lambda: "Reconnecting in" in self.env.uqmid_output(), what="another try")
+        self.dev.cmd(cmd="refuse_family", family=None)
+        self.wait_state("LIVE", timeout=5)
+        # and the name was not refused
+        self.renew()
+
+    def test_down_ends_it(self):
+        self.go_live(autoconnect=False)
+        self.dev.cmd(cmd="refuse_family", family=4, verbose=[3, 2001])  # no service
+        self.call("renew")
+        wait_for(lambda: "Reconnecting in" in self.env.uqmid_output(), what="another try")
+        self.call("down")
+        self.call("up")
+        self.wait_state("REGISTERED")
+        tries = self.env.uqmid_output().count("Reconnecting in")
+        time.sleep(1.5)
+        self.assertEqual(self.env.uqmid_output().count("Reconnecting in"), tries)
+
+    def test_not_while_registering_again(self):
+        self.go_live()
+        self.dev.cmd(cmd="delay", ms=300)
+        again = threading.Thread(target=self.call, args=("reregister",))
+        again.start()
+        time.sleep(0.1)
+        self.call("renew", rc=UBUS_STATUS_INVALID_ARGUMENT)
+        again.join()
+        self.dev.cmd(cmd="delay", ms=0)
+        wait_for(lambda: self.call("status")["session"] == 2, timeout=10, what="a new session")
+
+    def test_new_apn_is_asked_for_as_configured(self):
+        self.go_live()
+        self.renew()
+        self.call("configure", {"apn": "second.example"})
+        self.call("down")
+        self.wait_state("REGISTERED")
+        self.call("up")
+        self.wait_state("LIVE")
+        self.assertEqual(self.apns()[-1], "second.example")
+
+    def test_without_a_full_name(self):
+        for apn in ("", FULL, "a" * 90):
+            with self.subTest(apn=apn):
+                self.go_live(apn=apn)
+                first = self.sessions()
+                self.call("renew", rc=UBUS_STATUS_NOT_SUPPORTED)
+                self.assertEqual(self.sessions(), first)
+                self.call("down")
+                self.wait_state("REGISTERED")
+
+    def test_without_a_session(self):
+        self.call("renew", rc=UBUS_STATUS_INVALID_ARGUMENT)
+        self.go_live()
+        self.call("down")
+        self.wait_state("REGISTERED")
+        self.call("renew", rc=UBUS_STATUS_INVALID_ARGUMENT)
 
 
 class DetachedByTheNetwork(SessionBase):
