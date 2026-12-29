@@ -208,6 +208,17 @@ struct modem {
 	bool rereg_detaching;
 	/* reregister took the radio off: it goes on again without up, too */
 	bool rereg_radio;
+	/* renew: the operator identifier of the card's home network, which
+	 * makes an APN its full name (3GPP TS 23.003, 9.1) */
+	char apn_oi[24];
+	/* the sessions ask for the full name now, see modem_fsm_renew */
+	bool apn_full;
+	/* the network refused the full name: renew does not try it again */
+	bool apn_full_refused;
+	/* a renew started the session that is coming up, and the families the
+	 * session before it had */
+	bool renewing;
+	bool renew_had[__MODEM_BEARER_MAX];
 	/* the last start failed without service: the next "registered" starts
 	 * again, but not over and over, see modem_start_done */
 	bool start_no_service;
@@ -262,6 +273,7 @@ int uqmid_modem_down(struct modem *modem);
 /* ret: 0, or the modem's error or < 0 without an answer */
 typedef void (*uqmid_modem_reregister_cb)(void *data, int ret);
 int uqmid_modem_reregister(struct modem *modem, uqmid_modem_reregister_cb cb, void *cb_data);
+int uqmid_modem_renew(struct modem *modem, uqmid_modem_reregister_cb cb, void *cb_data);
 int uqmid_modem_open(struct modem *modem);
 void uqmid_modem_close(struct modem *modem);
 void uqmid_modem_set_last_error(struct modem *modem, const char *error);
